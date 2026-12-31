@@ -1,39 +1,47 @@
-import { memo, useMemo } from 'react';
 import CardContainer from './CardContainer';
 import CardHeader from './CardHeader';
 import CardBody from './CardBody';
 import DefaultCardButtons from './buttons/DefaultCardButtons';
-import { ProviderDetails, ProviderMetadata } from '../../../../api';
+import type { ProviderDetails } from '../../../../types/providers';
+import { defineMessages, useIntl } from '../../../../i18n';
+
+const i18n = defineMessages({
+  unknownProvider: {
+    id: 'providerCard.unknownProvider',
+    defaultMessage: 'Unknown Provider',
+  },
+  deprecatedReplacement: {
+    id: 'providerCard.deprecatedReplacement',
+    defaultMessage: 'Deprecated — use {replacement} instead.',
+  },
+});
 
 type ProviderCardProps = {
   provider: ProviderDetails;
   onConfigure: () => void;
   onLaunch: () => void;
-  onDelete: () => void;
   isOnboarding: boolean;
 };
 
-export const ProviderCard = memo(function ProviderCard({
+export const ProviderCard = function ProviderCard({
   provider,
   onConfigure,
   onLaunch,
   isOnboarding,
 }: ProviderCardProps) {
-  // Safely access metadata with null checks
-  const providerMetadata: ProviderMetadata | null = provider?.metadata || null;
-
-  // Instead of useEffect for logging, use useMemo to memoize the metadata
-  const metadata = useMemo(() => providerMetadata, [providerMetadata]);
-
-  if (!metadata) {
-    return <div>ProviderCard error: No metadata provided</div>;
-  }
+  const intl = useIntl();
+  const metadata = provider.metadata;
 
   const handleCardClick = () => {
     if (!isOnboarding) {
       onConfigure();
     }
   };
+  const description = provider.deprecated
+    ? `${metadata.description} ${intl.formatMessage(i18n.deprecatedReplacement, {
+        replacement: provider.replacement ?? intl.formatMessage(i18n.unknownProvider),
+      })}`
+    : metadata.description;
 
   return (
     <CardContainer
@@ -42,9 +50,9 @@ export const ProviderCard = memo(function ProviderCard({
       onClick={handleCardClick}
       header={
         <CardHeader
-          name={metadata.display_name || provider?.name || 'Unknown Provider'}
-          description={metadata.description || ''}
-          isConfigured={provider?.is_configured || false}
+          name={metadata.display_name || provider.name || intl.formatMessage(i18n.unknownProvider)}
+          description={description}
+          isConfigured={provider.is_configured}
         />
       }
       body={
@@ -59,4 +67,4 @@ export const ProviderCard = memo(function ProviderCard({
       }
     />
   );
-});
+};

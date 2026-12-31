@@ -1,50 +1,362 @@
 import { useState, useEffect, useMemo } from 'react';
-import { listSavedRecipes, convertToLocaleDateString } from '../../recipe/recipeStorage';
-import { FileText, Trash2, Bot, Calendar, AlertCircle } from 'lucide-react';
+import {
+  convertToLocaleDateString,
+  deleteRecipe,
+  listSavedRecipes,
+  recipeToYaml,
+  scheduleRecipe,
+  setRecipeSlashCommand,
+} from '../../recipe/recipe_management';
+import type { RecipeManifest } from '../../recipe';
+import {
+  FileText,
+  Edit,
+  Trash2,
+  Play,
+  Calendar,
+  AlertCircle,
+  Link,
+  Clock,
+  Terminal,
+  ExternalLink,
+  Share2,
+  Copy,
+  Download,
+} from 'lucide-react';
 import { ScrollArea } from '../ui/scroll-area';
 import { Card } from '../ui/card';
 import { Button } from '../ui/button';
 import { Skeleton } from '../ui/skeleton';
 import { MainPanelLayout } from '../Layout/MainPanelLayout';
-import { Recipe, generateDeepLink } from '../../recipe';
 import { toastSuccess, toastError } from '../../toasts';
 import { useEscapeKey } from '../../hooks/useEscapeKey';
-import { deleteRecipe, RecipeManifestResponse } from '../../api';
-import CreateRecipeForm, { CreateRecipeButton } from './CreateRecipeForm';
+import { createSession } from '../../sessions';
+import { isRecipeDeclined, isRecipeParamsCancelled } from '../../acp/errors';
 import ImportRecipeForm, { ImportRecipeButton } from './ImportRecipeForm';
-import { filterValidUsedParameters } from '../../utils/providerUtils';
+import CreateEditRecipeModal from './CreateEditRecipeModal';
+import { generateDeepLink } from '../../recipe';
+import { useNavigation } from '../../hooks/useNavigation';
+import { CronPicker } from '../schedule/CronPicker';
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../ui/dialog';
+import { SearchView } from '../conversation/SearchView';
+import cronstrue from 'cronstrue';
+import { getInitialWorkingDir } from '../../utils/workingDir';
+import {
+  trackRecipeDeleted,
+  trackRecipeStarted,
+  trackRecipeDeeplinkCopied,
+  trackRecipeYamlCopied,
+  trackRecipeExportedToFile,
+  trackRecipeScheduled,
+  trackRecipeSlashCommandSet,
+  getErrorType,
+} from '../../utils/analytics';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+  DropdownMenuSeparator,
+} from '../ui/dropdown-menu';
+import { getSearchShortcutText } from '../../utils/keyboardShortcuts';
+import { errorMessage } from '../../utils/conversionUtils';
+import { AppEvents } from '../../constants/events';
+import { defineMessages, useIntl } from '../../i18n';
+
+const i18n = defineMessages({
+  deleteRecipeTitle: {
+    id: 'recipesView.deleteRecipeTitle',
+    defaultMessage: 'Delete Recipe',
+  },
+  deleteRecipeConfirm: {
+    id: 'recipesView.deleteRecipeConfirm',
+    defaultMessage: 'Are you sure you want to delete "{title}"?',
+  },
+  deleteRecipeDetail: {
+    id: 'recipesView.deleteRecipeDetail',
+    defaultMessage: 'Recipe file will be deleted.',
+  },
+  recipeDeletedSuccess: {
+    id: 'recipesView.recipeDeletedSuccess',
+    defaultMessage: 'Recipe deleted successfully',
+  },
+  deeplinkCopiedTitle: {
+    id: 'recipesView.deeplinkCopiedTitle',
+    defaultMessage: 'Deeplink copied',
+  },
+  deeplinkCopiedMsg: {
+    id: 'recipesView.deeplinkCopiedMsg',
+    defaultMessage: 'Recipe deeplink has been copied to clipboard',
+  },
+  copyFailedTitle: {
+    id: 'recipesView.copyFailedTitle',
+    defaultMessage: 'Copy failed',
+  },
+  copyDeeplinkFailedMsg: {
+    id: 'recipesView.copyDeeplinkFailedMsg',
+    defaultMessage: 'Failed to copy deeplink to clipboard',
+  },
+  yamlCopiedTitle: {
+    id: 'recipesView.yamlCopiedTitle',
+    defaultMessage: 'YAML copied',
+  },
+  yamlCopiedMsg: {
+    id: 'recipesView.yamlCopiedMsg',
+    defaultMessage: 'Recipe YAML has been copied to clipboard',
+  },
+  copyYamlFailedMsg: {
+    id: 'recipesView.copyYamlFailedMsg',
+    defaultMessage: 'Failed to copy recipe YAML to clipboard',
+  },
+  exportRecipeDialogTitle: {
+    id: 'recipesView.exportRecipeDialogTitle',
+    defaultMessage: 'Export Recipe',
+  },
+  yamlFiles: {
+    id: 'recipesView.yamlFiles',
+    defaultMessage: 'YAML Files',
+  },
+  allFiles: {
+    id: 'recipesView.allFiles',
+    defaultMessage: 'All Files',
+  },
+  recipeExportedTitle: {
+    id: 'recipesView.recipeExportedTitle',
+    defaultMessage: 'Recipe exported',
+  },
+  recipeExportedMsg: {
+    id: 'recipesView.recipeExportedMsg',
+    defaultMessage: 'Recipe saved to {filePath}',
+  },
+  exportFailedTitle: {
+    id: 'recipesView.exportFailedTitle',
+    defaultMessage: 'Export failed',
+  },
+  exportFailedMsg: {
+    id: 'recipesView.exportFailedMsg',
+    defaultMessage: 'Failed to export recipe to file',
+  },
+  scheduleSavedTitle: {
+    id: 'recipesView.scheduleSavedTitle',
+    defaultMessage: 'Schedule saved',
+  },
+  scheduleSavedMsg: {
+    id: 'recipesView.scheduleSavedMsg',
+    defaultMessage: 'Recipe will run {schedule}',
+  },
+  scheduleRemovedTitle: {
+    id: 'recipesView.scheduleRemovedTitle',
+    defaultMessage: 'Schedule removed',
+  },
+  scheduleRemovedMsg: {
+    id: 'recipesView.scheduleRemovedMsg',
+    defaultMessage: 'Recipe will no longer run automatically',
+  },
+  slashCommandSavedTitle: {
+    id: 'recipesView.slashCommandSavedTitle',
+    defaultMessage: 'Slash command saved',
+  },
+  slashCommandSavedMsg: {
+    id: 'recipesView.slashCommandSavedMsg',
+    defaultMessage: 'Use /{command} to run this recipe',
+  },
+  slashCommandRemovedTitle: {
+    id: 'recipesView.slashCommandRemovedTitle',
+    defaultMessage: 'Slash command removed',
+  },
+  slashCommandRemovedMsg: {
+    id: 'recipesView.slashCommandRemovedMsg',
+    defaultMessage: 'Recipe slash command has been removed',
+  },
+  runs: {
+    id: 'recipesView.runs',
+    defaultMessage: 'Runs {schedule}',
+  },
+  editSlashCommand: {
+    id: 'recipesView.editSlashCommand',
+    defaultMessage: 'Edit slash command',
+  },
+  addSlashCommand: {
+    id: 'recipesView.addSlashCommand',
+    defaultMessage: 'Add slash command',
+  },
+  useRecipe: {
+    id: 'recipesView.useRecipe',
+    defaultMessage: 'Use recipe',
+  },
+  openInNewWindow: {
+    id: 'recipesView.openInNewWindow',
+    defaultMessage: 'Open in new window',
+  },
+  editRecipe: {
+    id: 'recipesView.editRecipe',
+    defaultMessage: 'Edit recipe',
+  },
+  shareRecipe: {
+    id: 'recipesView.shareRecipe',
+    defaultMessage: 'Share recipe',
+  },
+  copyDeeplink: {
+    id: 'recipesView.copyDeeplink',
+    defaultMessage: 'Copy Deeplink',
+  },
+  copyYaml: {
+    id: 'recipesView.copyYaml',
+    defaultMessage: 'Copy YAML',
+  },
+  exportToFile: {
+    id: 'recipesView.exportToFile',
+    defaultMessage: 'Export to File',
+  },
+  editSchedule: {
+    id: 'recipesView.editSchedule',
+    defaultMessage: 'Edit schedule',
+  },
+  addSchedule: {
+    id: 'recipesView.addSchedule',
+    defaultMessage: 'Add schedule',
+  },
+  deleteRecipe: {
+    id: 'recipesView.deleteRecipe',
+    defaultMessage: 'Delete recipe',
+  },
+  errorLoadingRecipes: {
+    id: 'recipesView.errorLoadingRecipes',
+    defaultMessage: 'Error Loading Recipes',
+  },
+  tryAgain: {
+    id: 'recipesView.tryAgain',
+    defaultMessage: 'Try Again',
+  },
+  noSavedRecipes: {
+    id: 'recipesView.noSavedRecipes',
+    defaultMessage: 'No saved recipes',
+  },
+  noSavedRecipesDescription: {
+    id: 'recipesView.noSavedRecipesDescription',
+    defaultMessage: 'Saved recipes will show up here.',
+  },
+  noMatchingRecipes: {
+    id: 'recipesView.noMatchingRecipes',
+    defaultMessage: 'No matching recipes found',
+  },
+  adjustSearchTerms: {
+    id: 'recipesView.adjustSearchTerms',
+    defaultMessage: 'Try adjusting your search terms',
+  },
+  recipesTitle: {
+    id: 'recipesView.recipesTitle',
+    defaultMessage: 'Recipes',
+  },
+  createRecipe: {
+    id: 'recipesView.createRecipe',
+    defaultMessage: 'Create Recipe',
+  },
+  recipesDescription: {
+    id: 'recipesView.recipesDescription',
+    defaultMessage:
+      'View and manage your saved recipes to quickly start new sessions with predefined configurations. {shortcut} to search.',
+  },
+  searchRecipesPlaceholder: {
+    id: 'recipesView.searchRecipesPlaceholder',
+    defaultMessage: 'Search recipes...',
+  },
+  scheduleDialogTitle: {
+    id: 'recipesView.scheduleDialogTitle',
+    defaultMessage: '{action} Schedule',
+  },
+  removeSchedule: {
+    id: 'recipesView.removeSchedule',
+    defaultMessage: 'Remove Schedule',
+  },
+  cancel: {
+    id: 'recipesView.cancel',
+    defaultMessage: 'Cancel',
+  },
+  save: {
+    id: 'recipesView.save',
+    defaultMessage: 'Save',
+  },
+  slashCommandTitle: {
+    id: 'recipesView.slashCommandTitle',
+    defaultMessage: 'Slash Command',
+  },
+  slashCommandDescription: {
+    id: 'recipesView.slashCommandDescription',
+    defaultMessage: 'Set a slash command to quickly run this recipe from any chat',
+  },
+  slashCommandPlaceholder: {
+    id: 'recipesView.slashCommandPlaceholder',
+    defaultMessage: 'command-name',
+  },
+  slashCommandUsageHint: {
+    id: 'recipesView.slashCommandUsageHint',
+    defaultMessage: 'Use /{command} in any chat to run this recipe',
+  },
+  remove: {
+    id: 'recipesView.remove',
+    defaultMessage: 'Remove',
+  },
+});
 
 export default function RecipesView() {
-  const [savedRecipes, setSavedRecipes] = useState<RecipeManifestResponse[]>([]);
+  const intl = useIntl();
+  const setView = useNavigation();
+  const [savedRecipes, setSavedRecipes] = useState<RecipeManifest[]>([]);
   const [loading, setLoading] = useState(true);
   const [showSkeleton, setShowSkeleton] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [selectedRecipe, setSelectedRecipe] = useState<RecipeManifestResponse | null>(null);
-  const [showPreview, setShowPreview] = useState(false);
+  const [selectedRecipe, setSelectedRecipe] = useState<RecipeManifest | null>(null);
+  const [showEditor, setShowEditor] = useState(false);
   const [showContent, setShowContent] = useState(false);
-  const [previewDeeplink, setPreviewDeeplink] = useState<string>('');
 
-  // Form dialog states
   const [showCreateDialog, setShowCreateDialog] = useState(false);
   const [showImportDialog, setShowImportDialog] = useState(false);
+
+  const [showScheduleDialog, setShowScheduleDialog] = useState(false);
+  const [scheduleRecipeManifest, setScheduleRecipeManifest] = useState<RecipeManifest | null>(null);
+  const [scheduleCron, setScheduleCron] = useState<string>('');
+
+  const [showSlashCommandDialog, setShowSlashCommandDialog] = useState(false);
+  const [slashCommandRecipeManifest, setSlashCommandRecipeManifest] =
+    useState<RecipeManifest | null>(null);
+  const [slashCommand, setSlashCommand] = useState<string>('');
+  const [scheduleValid, setScheduleIsValid] = useState(true);
+
+  const [searchTerm, setSearchTerm] = useState('');
+
+  const filteredRecipes = useMemo(() => {
+    if (!searchTerm) return savedRecipes;
+
+    const searchLower = searchTerm.toLowerCase();
+    return savedRecipes.filter((recipeManifest) => {
+      const { recipe, slash_command } = recipeManifest;
+      const title = recipe.title?.toLowerCase() || '';
+      const description = recipe.description?.toLowerCase() || '';
+      const slashCmd = slash_command?.toLowerCase() || '';
+
+      return (
+        title.includes(searchLower) ||
+        description.includes(searchLower) ||
+        slashCmd.includes(searchLower)
+      );
+    });
+  }, [savedRecipes, searchTerm]);
 
   useEffect(() => {
     loadSavedRecipes();
   }, []);
 
-  // Handle Esc key for preview modal
-  useEscapeKey(showPreview, () => setShowPreview(false));
+  useEscapeKey(showEditor, () => setShowEditor(false));
 
-  // Minimum loading time to prevent skeleton flash
   useEffect(() => {
     if (!loading && showSkeleton) {
       const timer = setTimeout(() => {
         setShowSkeleton(false);
-        // Add a small delay before showing content for fade-in effect
         setTimeout(() => {
           setShowContent(true);
         }, 50);
-      }, 300); // Show skeleton for at least 300ms
+      }, 300);
 
       return () => clearTimeout(timer);
     }
@@ -60,48 +372,61 @@ export default function RecipesView() {
       const recipeManifestResponses = await listSavedRecipes();
       setSavedRecipes(recipeManifestResponses);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load recipes');
+      setError(errorMessage(err, 'Failed to load recipes'));
       console.error('Failed to load saved recipes:', err);
     } finally {
       setLoading(false);
     }
   };
 
-  const handleLoadRecipe = async (recipe: Recipe) => {
+  const handleStartRecipeChat = async (recipeId: string) => {
     try {
-      // onLoadRecipe is not working for loading recipes. It looks correct
-      // but the instructions are not flowing through to the server.
-      // Needs a fix but commenting out to get prod back up and running.
-      //
-      // if (onLoadRecipe) {
-      //   // Use the callback to navigate within the same window
-      //   onLoadRecipe(savedRecipe.recipe);
-      // } else {
-      // Fallback to creating a new window (for backwards compatibility)
-      window.electron.createChatWindow(
-        undefined, // query
-        undefined, // dir
-        undefined, // version
-        undefined, // resumeSessionId
-        recipe, // recipe config
-        undefined // view type
-      );
-      // }
-    } catch (err) {
-      console.error('Failed to load recipe:', err);
-      setError(err instanceof Error ? err.message : 'Failed to load recipe');
+      const session = await createSession(getInitialWorkingDir(), { recipeId });
+      trackRecipeStarted(true, undefined, false);
+
+      window.dispatchEvent(new CustomEvent(AppEvents.SESSION_CREATED, { detail: { session } }));
+
+      setView('pair', {
+        disableAnimation: true,
+        resumeSessionId: session.id,
+        initialMessage: session.recipe?.prompt
+          ? { msg: session.recipe.prompt, images: [] }
+          : undefined,
+      });
+    } catch (error) {
+      if (isRecipeDeclined(error) || isRecipeParamsCancelled(error)) {
+        setView('chat');
+        return;
+      }
+      console.error('Failed to load recipe:', error);
+      const errorMsg = errorMessage(error, 'Failed to load recipe');
+      trackRecipeStarted(false, getErrorType(error), false);
+      toastError({ title: intl.formatMessage(i18n.errorLoadingRecipes), msg: errorMsg });
     }
   };
 
-  const handleDeleteRecipe = async (recipeManifest: RecipeManifestResponse) => {
-    // TODO: Use Electron's dialog API for confirmation
+  const handleStartRecipeChatInNewWindow = async (recipeId: string) => {
+    try {
+      window.electron.createChatWindow({
+        dir: getInitialWorkingDir(),
+        viewType: 'pair',
+        recipeId,
+      });
+      trackRecipeStarted(true, undefined, true);
+    } catch (error) {
+      console.error('Failed to open recipe in new window:', error);
+      trackRecipeStarted(false, getErrorType(error), true);
+    }
+  };
+
+  const handleDeleteRecipe = async (recipeManifest: RecipeManifest) => {
     const result = await window.electron.showMessageBox({
       type: 'warning',
-      buttons: ['Cancel', 'Delete'],
+      buttons: [intl.formatMessage(i18n.cancel), 'Delete'],
       defaultId: 0,
-      title: 'Delete Recipe',
-      message: `Are you sure you want to delete "${recipeManifest.name}"?`,
-      detail: 'Recipe file will be deleted.',
+      title: intl.formatMessage(i18n.deleteRecipeTitle),
+      message: intl.formatMessage(i18n.deleteRecipeConfirm, { title: recipeManifest.recipe.title }),
+      detail: intl.formatMessage(i18n.deleteRecipeDetail),
     });
 
     if (result.response !== 1) {
@@ -109,90 +434,374 @@ export default function RecipesView() {
     }
 
     try {
-      await deleteRecipe({ body: { id: recipeManifest.id } });
+      await deleteRecipe(recipeManifest.id);
+      trackRecipeDeleted(true);
       await loadSavedRecipes();
       toastSuccess({
-        title: recipeManifest.name,
-        msg: 'Recipe deleted successfully',
+        title: recipeManifest.recipe.title,
+        msg: intl.formatMessage(i18n.recipeDeletedSuccess),
       });
     } catch (err) {
       console.error('Failed to delete recipe:', err);
-      setError(err instanceof Error ? err.message : 'Failed to delete recipe');
+      const errorMsg = errorMessage(err, 'Failed to delete recipe');
+      trackRecipeDeleted(false, getErrorType(err));
+      setError(errorMsg);
     }
   };
 
-  const handlePreviewRecipe = async (recipeManifest: RecipeManifestResponse) => {
+  const handleEditRecipe = async (recipeManifest: RecipeManifest) => {
     setSelectedRecipe(recipeManifest);
-    setShowPreview(true);
+    setShowEditor(true);
+  };
 
-    // Generate deeplink for preview
+  const handleEditorClose = (wasSaved?: boolean) => {
+    setShowEditor(false);
+    setSelectedRecipe(null);
+    if (wasSaved) {
+      loadSavedRecipes();
+    }
+  };
+
+  const handleCopyDeeplink = async (recipeManifest: RecipeManifest) => {
     try {
       const deeplink = await generateDeepLink(recipeManifest.recipe);
-      setPreviewDeeplink(deeplink);
+      await navigator.clipboard.writeText(deeplink);
+      trackRecipeDeeplinkCopied(true);
+      toastSuccess({
+        title: intl.formatMessage(i18n.deeplinkCopiedTitle),
+        msg: intl.formatMessage(i18n.deeplinkCopiedMsg),
+      });
     } catch (error) {
-      console.error('Failed to generate deeplink for preview:', error);
-      setPreviewDeeplink('Error generating deeplink');
+      console.error('Failed to copy deeplink:', error);
+      trackRecipeDeeplinkCopied(false, getErrorType(error));
+      toastError({
+        title: intl.formatMessage(i18n.copyFailedTitle),
+        msg: intl.formatMessage(i18n.copyDeeplinkFailedMsg),
+      });
     }
   };
 
-  const filteredPreviewParameters = useMemo(() => {
-    if (!selectedRecipe?.recipe.parameters) {
-      return [];
+  const handleCopyYaml = async (recipeManifest: RecipeManifest) => {
+    try {
+      const yaml = await recipeToYaml(recipeManifest.recipe);
+
+      if (!yaml) {
+        throw new Error('No YAML data returned from API');
+      }
+
+      await navigator.clipboard.writeText(yaml);
+      trackRecipeYamlCopied(true);
+      toastSuccess({
+        title: intl.formatMessage(i18n.yamlCopiedTitle),
+        msg: intl.formatMessage(i18n.yamlCopiedMsg),
+      });
+    } catch (error) {
+      console.error('Failed to copy YAML:', error);
+      trackRecipeYamlCopied(false, getErrorType(error));
+      toastError({
+        title: intl.formatMessage(i18n.copyFailedTitle),
+        msg: intl.formatMessage(i18n.copyYamlFailedMsg),
+      });
     }
+  };
 
-    return filterValidUsedParameters(selectedRecipe.recipe.parameters, {
-      instructions: selectedRecipe.recipe.instructions || undefined,
-      prompt: selectedRecipe.recipe.prompt || undefined,
-    });
-  }, [
-    selectedRecipe?.recipe.parameters,
-    selectedRecipe?.recipe.instructions,
-    selectedRecipe?.recipe.prompt,
-  ]);
+  const handleExportFile = async (recipeManifest: RecipeManifest) => {
+    try {
+      const yaml = await recipeToYaml(recipeManifest.recipe);
 
-  // Render a recipe item
+      if (!yaml) {
+        throw new Error('No YAML data returned from API');
+      }
+
+      const sanitizedTitle = (recipeManifest.recipe.title || 'recipe')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '');
+
+      const filename = `${sanitizedTitle}.yaml`;
+
+      const result = await window.electron.showSaveDialog({
+        title: intl.formatMessage(i18n.exportRecipeDialogTitle),
+        defaultPath: filename,
+        filters: [
+          { name: intl.formatMessage(i18n.yamlFiles), extensions: ['yaml', 'yml'] },
+          { name: intl.formatMessage(i18n.allFiles), extensions: ['*'] },
+        ],
+      });
+
+      if (!result.canceled && result.filePath) {
+        await window.electron.writeFile(result.filePath, yaml);
+        trackRecipeExportedToFile(true);
+        toastSuccess({
+          title: intl.formatMessage(i18n.recipeExportedTitle),
+          msg: intl.formatMessage(i18n.recipeExportedMsg, { filePath: result.filePath }),
+        });
+      }
+    } catch (error) {
+      console.error('Failed to export recipe:', error);
+      trackRecipeExportedToFile(false, getErrorType(error));
+      toastError({
+        title: intl.formatMessage(i18n.exportFailedTitle),
+        msg: intl.formatMessage(i18n.exportFailedMsg),
+      });
+    }
+  };
+
+  const handleOpenScheduleDialog = (recipeManifest: RecipeManifest) => {
+    setScheduleRecipeManifest(recipeManifest);
+    setScheduleCron(recipeManifest.schedule_cron || '0 0 14 * * *');
+    setShowScheduleDialog(true);
+  };
+
+  const handleSaveSchedule = async () => {
+    if (!scheduleRecipeManifest) return;
+
+    const action = scheduleRecipeManifest.schedule_cron ? 'edit' : 'add';
+
+    try {
+      await scheduleRecipe(scheduleRecipeManifest.id, scheduleCron);
+
+      trackRecipeScheduled(true, action);
+      toastSuccess({
+        title: intl.formatMessage(i18n.scheduleSavedTitle),
+        msg: intl.formatMessage(i18n.scheduleSavedMsg, { schedule: getReadableCron(scheduleCron) }),
+      });
+
+      setShowScheduleDialog(false);
+      setScheduleRecipeManifest(null);
+      await loadSavedRecipes();
+    } catch (error) {
+      console.error('Failed to save schedule:', error);
+      const errorMsg = errorMessage(error, 'Failed to save schedule');
+      trackRecipeScheduled(false, action, getErrorType(error));
+      setError(errorMsg);
+    }
+  };
+
+  const handleRemoveSchedule = async () => {
+    if (!scheduleRecipeManifest) return;
+
+    try {
+      await scheduleRecipe(scheduleRecipeManifest.id, null);
+
+      trackRecipeScheduled(true, 'remove');
+      toastSuccess({
+        title: intl.formatMessage(i18n.scheduleRemovedTitle),
+        msg: intl.formatMessage(i18n.scheduleRemovedMsg),
+      });
+
+      setShowScheduleDialog(false);
+      setScheduleRecipeManifest(null);
+      await loadSavedRecipes();
+    } catch (error) {
+      console.error('Failed to remove schedule:', error);
+      const errorMsg = errorMessage(error, 'Failed to remove schedule');
+      trackRecipeScheduled(false, 'remove', getErrorType(error));
+      setError(errorMsg);
+    }
+  };
+
+  const handleOpenSlashCommandDialog = (recipeManifest: RecipeManifest) => {
+    setSlashCommandRecipeManifest(recipeManifest);
+    setSlashCommand(recipeManifest.slash_command || '');
+    setShowSlashCommandDialog(true);
+  };
+
+  const handleSaveSlashCommand = async () => {
+    if (!slashCommandRecipeManifest) return;
+
+    const action = slashCommand
+      ? slashCommandRecipeManifest.slash_command
+        ? 'edit'
+        : 'add'
+      : 'remove';
+
+    try {
+      await setRecipeSlashCommand(slashCommandRecipeManifest.id, slashCommand || null);
+
+      trackRecipeSlashCommandSet(true, action);
+      toastSuccess({
+        title: intl.formatMessage(i18n.slashCommandSavedTitle),
+        msg: slashCommand
+          ? intl.formatMessage(i18n.slashCommandSavedMsg, { command: slashCommand })
+          : intl.formatMessage(i18n.slashCommandRemovedMsg),
+      });
+
+      setShowSlashCommandDialog(false);
+      setSlashCommandRecipeManifest(null);
+      await loadSavedRecipes();
+    } catch (error) {
+      console.error('Failed to save slash command:', error);
+      const errorMsg = errorMessage(error, 'Failed to save slash command');
+      trackRecipeSlashCommandSet(false, action, getErrorType(error));
+      setError(errorMsg);
+    }
+  };
+
+  const handleRemoveSlashCommand = async () => {
+    if (!slashCommandRecipeManifest) return;
+
+    try {
+      await setRecipeSlashCommand(slashCommandRecipeManifest.id, null);
+
+      trackRecipeSlashCommandSet(true, 'remove');
+      toastSuccess({
+        title: intl.formatMessage(i18n.slashCommandRemovedTitle),
+        msg: intl.formatMessage(i18n.slashCommandRemovedMsg),
+      });
+
+      setShowSlashCommandDialog(false);
+      setSlashCommandRecipeManifest(null);
+      await loadSavedRecipes();
+    } catch (error) {
+      console.error('Failed to remove slash command:', error);
+      const errorMsg = errorMessage(error, 'Failed to remove slash command');
+      trackRecipeSlashCommandSet(false, 'remove', getErrorType(error));
+      setError(errorMsg);
+    }
+  };
+
+  const getReadableCron = (cron: string): string => {
+    try {
+      const cronWithoutSeconds = cron.split(' ').slice(1).join(' ');
+      return cronstrue.toString(cronWithoutSeconds).toLowerCase();
+    } catch {
+      return cron;
+    }
+  };
+
   const RecipeItem = ({
     recipeManifestResponse,
-    recipeManifestResponse: { recipe, lastModified },
+    recipeManifestResponse: { recipe, last_modified: lastModified, schedule_cron, slash_command },
   }: {
-    recipeManifestResponse: RecipeManifestResponse;
+    recipeManifestResponse: RecipeManifest;
   }) => (
-    <Card className="py-2 px-4 mb-2 bg-background-default border-none hover:bg-background-muted cursor-pointer transition-all duration-150">
+    <Card className="py-2 px-4 mb-2 bg-background-primary border-none hover:bg-background-secondary transition-all duration-150">
       <div className="flex justify-between items-start gap-4">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2 mb-1">
             <h3 className="text-base truncate max-w-[50vw]">{recipe.title}</h3>
           </div>
-          <p className="text-text-muted text-sm mb-2 line-clamp-2">{recipe.description}</p>
-          <div className="flex items-center text-xs text-text-muted">
-            <Calendar className="w-3 h-3 mr-1" />
-            {convertToLocaleDateString(lastModified)}
+          <p className="text-text-secondary text-sm mb-2 line-clamp-2">{recipe.description}</p>
+          <div className="flex flex-col gap-1 text-xs text-text-secondary">
+            <div className="flex items-center">
+              <Calendar className="w-3 h-3 mr-1" />
+              {convertToLocaleDateString(lastModified)}
+            </div>
+            {(schedule_cron || slash_command) && (
+              <div className="flex items-center gap-3">
+                {schedule_cron && (
+                  <div className="flex items-center text-blue-600 dark:text-blue-400">
+                    <Clock className="w-3 h-3 mr-1" />
+                    {intl.formatMessage(i18n.runs, { schedule: getReadableCron(schedule_cron) })}
+                  </div>
+                )}
+                {slash_command && (
+                  <div className="flex items-center text-purple-600 dark:text-purple-400">
+                    /{slash_command}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
+        <Button
+          onClick={(e) => {
+            e.stopPropagation();
+            handleOpenSlashCommandDialog(recipeManifestResponse);
+          }}
+          variant={slash_command ? 'default' : 'outline'}
+          size="sm"
+          className="h-8 w-8 p-0"
+          title={
+            slash_command
+              ? intl.formatMessage(i18n.editSlashCommand)
+              : intl.formatMessage(i18n.addSlashCommand)
+          }
+        >
+          <Terminal className="w-4 h-4" />
+        </Button>
+
         <div className="flex items-center gap-2 shrink-0">
           <Button
-            onClick={(e) => {
+            onClick={async (e) => {
               e.stopPropagation();
-              handleLoadRecipe(recipe);
+              await handleStartRecipeChat(recipeManifestResponse.id);
             }}
             size="sm"
-            className="h-8"
+            className="h-8 w-8 p-0"
+            title={intl.formatMessage(i18n.useRecipe)}
           >
-            <Bot className="w-4 h-4 mr-1" />
-            Use
+            <Play className="w-4 h-4" />
           </Button>
           <Button
-            onClick={(e) => {
+            onClick={async (e) => {
               e.stopPropagation();
-              handlePreviewRecipe(recipeManifestResponse);
+              await handleStartRecipeChatInNewWindow(recipeManifestResponse.id);
             }}
             variant="outline"
             size="sm"
-            className="h-8"
+            className="h-8 w-8 p-0"
+            title={intl.formatMessage(i18n.openInNewWindow)}
           >
-            <FileText className="w-4 h-4 mr-1" />
-            Preview
+            <ExternalLink className="w-4 h-4" />
+          </Button>
+          <Button
+            onClick={async (e) => {
+              e.stopPropagation();
+              await handleEditRecipe(recipeManifestResponse);
+            }}
+            variant="outline"
+            size="sm"
+            className="h-8 w-8 p-0"
+            title={intl.formatMessage(i18n.editRecipe)}
+          >
+            <Edit className="w-4 h-4" />
+          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                onClick={(e) => e.stopPropagation()}
+                variant="outline"
+                size="sm"
+                className="h-8 w-8 p-0"
+                title={intl.formatMessage(i18n.shareRecipe)}
+              >
+                <Share2 className="w-4 h-4" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" onClick={(e) => e.stopPropagation()}>
+              <DropdownMenuItem onClick={() => handleCopyDeeplink(recipeManifestResponse)}>
+                <Link className="w-4 h-4" />
+                {intl.formatMessage(i18n.copyDeeplink)}
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => handleCopyYaml(recipeManifestResponse)}>
+                <Copy className="w-4 h-4" />
+                {intl.formatMessage(i18n.copyYaml)}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onClick={() => handleExportFile(recipeManifestResponse)}>
+                <Download className="w-4 h-4" />
+                {intl.formatMessage(i18n.exportToFile)}
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <Button
+            onClick={(e) => {
+              e.stopPropagation();
+              handleOpenScheduleDialog(recipeManifestResponse);
+            }}
+            variant={schedule_cron ? 'default' : 'outline'}
+            size="sm"
+            className="h-8 w-8 p-0"
+            title={
+              schedule_cron
+                ? intl.formatMessage(i18n.editSchedule)
+                : intl.formatMessage(i18n.addSchedule)
+            }
+          >
+            <Clock className="w-4 h-4" />
           </Button>
           <Button
             onClick={(e) => {
@@ -201,7 +810,8 @@ export default function RecipesView() {
             }}
             variant="ghost"
             size="sm"
-            className="h-8 text-red-500 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20"
+            className="h-8 w-8 p-0 text-red-500 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20"
+            title={intl.formatMessage(i18n.deleteRecipe)}
           >
             <Trash2 className="w-4 h-4" />
           </Button>
@@ -210,9 +820,8 @@ export default function RecipesView() {
     </Card>
   );
 
-  // Render skeleton loader for recipe items
   const RecipeSkeleton = () => (
-    <Card className="p-2 mb-2 bg-background-default">
+    <Card className="p-2 mb-2 bg-background-primary">
       <div className="flex justify-between items-start gap-4">
         <div className="min-w-0 flex-1">
           <Skeleton className="h-5 w-3/4 mb-2" />
@@ -220,8 +829,10 @@ export default function RecipesView() {
           <Skeleton className="h-4 w-24" />
         </div>
         <div className="flex items-center gap-2 shrink-0">
-          <Skeleton className="h-8 w-16" />
-          <Skeleton className="h-8 w-20" />
+          <Skeleton className="h-8 w-8" />
+          <Skeleton className="h-8 w-8" />
+          <Skeleton className="h-8 w-8" />
+          <Skeleton className="h-8 w-8" />
           <Skeleton className="h-8 w-8" />
         </div>
       </div>
@@ -246,12 +857,12 @@ export default function RecipesView() {
 
     if (error) {
       return (
-        <div className="flex flex-col items-center justify-center h-full text-text-muted">
+        <div className="flex flex-col items-center justify-center h-full text-text-secondary">
           <AlertCircle className="h-12 w-12 text-red-500 mb-4" />
-          <p className="text-lg mb-2">Error Loading Recipes</p>
+          <p className="text-lg mb-2">{intl.formatMessage(i18n.errorLoadingRecipes)}</p>
           <p className="text-sm text-center mb-4">{error}</p>
           <Button onClick={loadSavedRecipes} variant="default">
-            Try Again
+            {intl.formatMessage(i18n.tryAgain)}
           </Button>
         </div>
       );
@@ -260,15 +871,27 @@ export default function RecipesView() {
     if (savedRecipes.length === 0) {
       return (
         <div className="flex flex-col justify-center pt-2 h-full">
-          <p className="text-lg">No saved recipes</p>
-          <p className="text-sm text-text-muted">Recipe saved from chats will show up here.</p>
+          <p className="text-lg">{intl.formatMessage(i18n.noSavedRecipes)}</p>
+          <p className="text-sm text-text-secondary">
+            {intl.formatMessage(i18n.noSavedRecipesDescription)}
+          </p>
+        </div>
+      );
+    }
+
+    if (filteredRecipes.length === 0 && searchTerm) {
+      return (
+        <div className="flex flex-col items-center justify-center h-full text-text-secondary mt-4">
+          <FileText className="h-12 w-12 mb-4" />
+          <p className="text-lg mb-2">{intl.formatMessage(i18n.noMatchingRecipes)}</p>
+          <p className="text-sm">{intl.formatMessage(i18n.adjustSearchTerms)}</p>
         </div>
       );
     }
 
     return (
       <div className="space-y-2">
-        {savedRecipes.map((recipeManifestResponse: RecipeManifestResponse) => (
+        {filteredRecipes.map((recipeManifestResponse: RecipeManifest) => (
           <RecipeItem
             key={recipeManifestResponse.id}
             recipeManifestResponse={recipeManifestResponse}
@@ -282,446 +905,162 @@ export default function RecipesView() {
     <>
       <MainPanelLayout>
         <div className="flex-1 flex flex-col min-h-0">
-          <div className="bg-background-default px-8 pb-8 pt-16">
+          <div className="bg-background-primary px-8 pb-8 pt-16">
             <div className="flex flex-col page-transition">
               <div className="flex justify-between items-center mb-1">
-                <h1 className="text-4xl font-light">Recipes</h1>
+                <h1 className="text-4xl font-light">{intl.formatMessage(i18n.recipesTitle)}</h1>
                 <div className="flex gap-2">
-                  <CreateRecipeButton onClick={() => setShowCreateDialog(true)} />
+                  <Button
+                    onClick={() => setShowCreateDialog(true)}
+                    variant="outline"
+                    size="sm"
+                    className="flex items-center gap-2"
+                  >
+                    <FileText className="w-4 h-4" />
+                    {intl.formatMessage(i18n.createRecipe)}
+                  </Button>
                   <ImportRecipeButton onClick={() => setShowImportDialog(true)} />
                 </div>
               </div>
-              <p className="text-sm text-text-muted mb-1">
-                View and manage your saved recipes to quickly start new sessions with predefined
-                configurations.
+              <p className="text-sm text-text-secondary mb-1">
+                {intl.formatMessage(i18n.recipesDescription, { shortcut: getSearchShortcutText() })}
               </p>
             </div>
           </div>
 
           <div className="flex-1 min-h-0 relative px-8">
             <ScrollArea className="h-full">
-              <div
-                className={`h-full relative transition-all duration-300 ${
-                  showContent ? 'opacity-100 animate-in fade-in ' : 'opacity-0'
-                }`}
+              <SearchView
+                onSearch={(term) => setSearchTerm(term)}
+                placeholder={intl.formatMessage(i18n.searchRecipesPlaceholder)}
               >
-                {renderContent()}
-              </div>
+                <div
+                  className={`h-full relative transition-all duration-300 ${
+                    showContent ? 'opacity-100 animate-in fade-in ' : 'opacity-0'
+                  }`}
+                >
+                  {renderContent()}
+                </div>
+              </SearchView>
             </ScrollArea>
           </div>
         </div>
       </MainPanelLayout>
 
-      {/* Preview Modal */}
-      {showPreview && selectedRecipe && (
-        <div className="fixed inset-0 z-[300] flex items-center justify-center bg-black/50">
-          <div className="bg-background-default border border-border-subtle rounded-lg p-6 w-[600px] max-w-[90vw] max-h-[80vh] overflow-y-auto">
-            <div className="flex items-start justify-between mb-4">
-              <div>
-                <h3 className="text-xl font-medium text-text-standard">
-                  {selectedRecipe.recipe.title}
-                </h3>
-              </div>
-              <button
-                onClick={() => setShowPreview(false)}
-                className="text-text-muted hover:text-text-standard text-2xl leading-none"
-              >
-                ×
-              </button>
-            </div>
-
-            <div className="space-y-6">
-              <div>
-                <h4 className="text-sm font-medium text-text-standard mb-2">Deeplink</h4>
-                <div className="bg-background-muted border border-border-subtle p-3 rounded-lg">
-                  <div className="flex items-center justify-between mb-2">
-                    <div className="text-sm text-text-muted">
-                      Copy this link to share with friends or paste directly in Chrome to open
-                    </div>
-                    <Button
-                      onClick={async () => {
-                        try {
-                          const deeplink =
-                            previewDeeplink || (await generateDeepLink(selectedRecipe.recipe));
-                          navigator.clipboard.writeText(deeplink);
-                          toastSuccess({
-                            title: 'Copied!',
-                            msg: 'Recipe deeplink copied to clipboard',
-                          });
-                        } catch (error) {
-                          toastError({
-                            title: 'Copy Failed',
-                            msg: 'Failed to copy deeplink to clipboard',
-                            traceback: error instanceof Error ? error.message : String(error),
-                          });
-                        }
-                      }}
-                      variant="ghost"
-                      size="sm"
-                      className="ml-4 p-2 hover:bg-background-default rounded-lg transition-colors flex items-center"
-                    >
-                      <span className="text-sm text-text-muted">Copy</span>
-                    </Button>
-                  </div>
-                  <div
-                    onClick={async () => {
-                      try {
-                        const deeplink =
-                          previewDeeplink || (await generateDeepLink(selectedRecipe.recipe));
-                        navigator.clipboard.writeText(deeplink);
-                        toastSuccess({
-                          title: 'Copied!',
-                          msg: 'Recipe deeplink copied to clipboard',
-                        });
-                      } catch (error) {
-                        toastError({
-                          title: 'Copy Failed',
-                          msg: 'Failed to copy deeplink to clipboard',
-                          traceback: error instanceof Error ? error.message : String(error),
-                        });
-                      }
-                    }}
-                    className="text-sm truncate font-mono cursor-pointer text-text-standard"
-                  >
-                    {previewDeeplink || 'Generating deeplink...'}
-                  </div>
-                </div>
-              </div>
-
-              <div>
-                <h4 className="text-sm font-medium text-text-standard mb-2">Description</h4>
-                <p className="text-text-muted">{selectedRecipe.recipe.description}</p>
-              </div>
-
-              {selectedRecipe.recipe.version && (
-                <div>
-                  <h4 className="text-sm font-medium text-text-standard mb-2">Version</h4>
-                  <div className="bg-background-muted border border-border-subtle p-3 rounded-lg">
-                    <span className="text-sm text-text-muted font-mono">
-                      {selectedRecipe.recipe.version}
-                    </span>
-                  </div>
-                </div>
-              )}
-
-              {selectedRecipe.recipe.instructions && (
-                <div>
-                  <h4 className="text-sm font-medium text-text-standard mb-2">Instructions</h4>
-                  <div className="bg-background-muted border border-border-subtle p-3 rounded-lg">
-                    <pre className="text-sm text-text-muted whitespace-pre-wrap font-mono">
-                      {selectedRecipe.recipe.instructions}
-                    </pre>
-                  </div>
-                </div>
-              )}
-
-              {selectedRecipe.recipe.prompt && (
-                <div>
-                  <h4 className="text-sm font-medium text-text-standard mb-2">Initial Prompt</h4>
-                  <div className="bg-background-muted border border-border-subtle p-3 rounded-lg">
-                    <pre className="text-sm text-text-muted whitespace-pre-wrap font-mono">
-                      {selectedRecipe.recipe.prompt}
-                    </pre>
-                  </div>
-                </div>
-              )}
-
-              {filteredPreviewParameters && filteredPreviewParameters.length > 0 && (
-                <div>
-                  <h4 className="text-sm font-medium text-text-standard mb-2">Parameters</h4>
-                  <div className="space-y-3">
-                    {filteredPreviewParameters.map((param, index) => (
-                      <div
-                        key={index}
-                        className="bg-background-muted border border-border-subtle p-3 rounded-lg"
-                      >
-                        <div className="flex items-center gap-2 mb-2">
-                          <code className="text-sm font-mono bg-background-default px-2 py-1 rounded text-text-standard">
-                            {param.key}
-                          </code>
-                          <span className="text-xs px-2 py-1 rounded bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200">
-                            {param.input_type}
-                          </span>
-                          <span
-                            className={`text-xs px-2 py-1 rounded ${
-                              param.requirement === 'required'
-                                ? 'bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200'
-                                : param.requirement === 'user_prompt'
-                                  ? 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200'
-                                  : 'bg-gray-100 text-gray-800 dark:bg-gray-900 dark:text-gray-200'
-                            }`}
-                          >
-                            {param.requirement}
-                          </span>
-                        </div>
-                        <p className="text-sm text-text-muted mb-2">{param.description}</p>
-
-                        {param.default && (
-                          <div className="text-xs text-text-muted">
-                            <span className="font-medium">Default:</span> {param.default}
-                          </div>
-                        )}
-
-                        {param.input_type === 'select' &&
-                          param.options &&
-                          param.options.length > 0 && (
-                            <div className="text-xs text-text-muted mt-2">
-                              <span className="font-medium">Options:</span>
-                              <div className="flex flex-wrap gap-1 mt-1">
-                                {param.options.map((option, optIndex) => (
-                                  <span
-                                    key={optIndex}
-                                    className="px-2 py-1 bg-background-default border border-border-subtle rounded text-xs"
-                                  >
-                                    {option}
-                                  </span>
-                                ))}
-                              </div>
-                            </div>
-                          )}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {selectedRecipe.recipe.activities && selectedRecipe.recipe.activities.length > 0 && (
-                <div>
-                  <h4 className="text-sm font-medium text-text-standard mb-2">Activities</h4>
-                  <div className="flex flex-wrap gap-2">
-                    {selectedRecipe.recipe.activities.map((activity, index) => (
-                      <span
-                        key={index}
-                        className="px-2 py-1 bg-background-muted border border-border-subtle text-text-muted rounded text-sm"
-                      >
-                        {activity}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {selectedRecipe.recipe.extensions && selectedRecipe.recipe.extensions.length > 0 && (
-                <div>
-                  <h4 className="text-sm font-medium text-text-standard mb-2">Extensions</h4>
-                  <div className="space-y-2">
-                    {selectedRecipe.recipe.extensions.map((extension, index) => {
-                      const extWithDetails = extension as typeof extension & {
-                        version?: string;
-                        type?: string;
-                        bundled?: boolean;
-                        cmd?: string;
-                        args?: string[];
-                        timeout?: number;
-                      };
-
-                      return (
-                        <div
-                          key={index}
-                          className="bg-background-muted border border-border-subtle p-3 rounded-lg"
-                        >
-                          <div className="flex items-center gap-2 mb-1">
-                            <span className="font-medium text-text-standard">{extension.name}</span>
-                            {extWithDetails.version && (
-                              <span className="text-xs px-2 py-1 bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200 rounded">
-                                v{extWithDetails.version}
-                              </span>
-                            )}
-                            {extWithDetails.type && (
-                              <span className="text-xs px-2 py-1 bg-purple-100 text-purple-800 dark:bg-purple-900 dark:text-purple-200 rounded">
-                                {extWithDetails.type}
-                              </span>
-                            )}
-                            {extWithDetails.bundled && (
-                              <span className="text-xs px-2 py-1 bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200 rounded">
-                                bundled
-                              </span>
-                            )}
-                          </div>
-                          {'description' in extension && extension.description && (
-                            <p className="text-sm text-text-muted mb-2">{extension.description}</p>
-                          )}
-
-                          {/* Extension command details */}
-                          {extWithDetails.cmd && (
-                            <div className="text-xs text-text-muted mt-2">
-                              <div className="mb-1">
-                                <span className="font-medium">Command:</span>{' '}
-                                <code className="bg-background-default px-1 rounded">
-                                  {extWithDetails.cmd}
-                                </code>
-                              </div>
-                              {extWithDetails.args && extWithDetails.args.length > 0 && (
-                                <div className="mb-1">
-                                  <span className="font-medium">Args:</span>
-                                  <div className="flex flex-wrap gap-1 mt-1">
-                                    {extWithDetails.args.map((arg: string, argIndex: number) => (
-                                      <code
-                                        key={argIndex}
-                                        className="px-1 bg-background-default border border-border-subtle rounded text-xs"
-                                      >
-                                        {arg}
-                                      </code>
-                                    ))}
-                                  </div>
-                                </div>
-                              )}
-                              {extWithDetails.timeout && (
-                                <div>
-                                  <span className="font-medium">Timeout:</span>{' '}
-                                  {extWithDetails.timeout}s
-                                </div>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              {selectedRecipe.recipe.sub_recipes &&
-                selectedRecipe.recipe.sub_recipes.length > 0 && (
-                  <div>
-                    <h4 className="text-sm font-medium text-text-standard mb-2">Sub Recipes</h4>
-                    <div className="space-y-3">
-                      {selectedRecipe.recipe.sub_recipes.map((subRecipe, index: number) => (
-                        <div
-                          key={index}
-                          className="bg-background-muted border border-border-subtle p-3 rounded-lg"
-                        >
-                          <div className="flex items-center gap-2 mb-2">
-                            <span className="font-medium text-text-standard">{subRecipe.name}</span>
-                            <span className="text-xs px-2 py-1 bg-orange-100 text-orange-800 dark:bg-orange-900 dark:text-orange-200 rounded">
-                              sub-recipe
-                            </span>
-                          </div>
-
-                          <div className="text-sm text-text-muted mb-2">
-                            <span className="font-medium">Path:</span>{' '}
-                            <code className="bg-background-default px-1 rounded font-mono text-xs">
-                              {subRecipe.path}
-                            </code>
-                          </div>
-
-                          {subRecipe.values && Object.keys(subRecipe.values).length > 0 && (
-                            <div className="text-xs text-text-muted mt-2">
-                              <span className="font-medium">Parameter Values:</span>
-                              <div className="mt-1 space-y-1">
-                                {Object.entries(subRecipe.values).map(([key, value]) => (
-                                  <div key={key} className="flex items-center gap-2">
-                                    <code className="bg-background-default px-1 rounded text-xs">
-                                      {key}
-                                    </code>
-                                    <span>=</span>
-                                    <code className="bg-background-default px-1 rounded text-xs">
-                                      {String(value)}
-                                    </code>
-                                  </div>
-                                ))}
-                              </div>
-                            </div>
-                          )}
-
-                          {subRecipe.description && (
-                            <p className="text-sm text-text-muted mt-2">{subRecipe.description}</p>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-              {selectedRecipe.recipe.response && (
-                <div>
-                  <h4 className="text-sm font-medium text-text-standard mb-2">Response Schema</h4>
-                  <div className="bg-background-muted border border-border-subtle p-3 rounded-lg">
-                    <pre className="text-sm text-text-muted whitespace-pre-wrap font-mono">
-                      {
-                        (() => {
-                          const response = selectedRecipe.recipe.response;
-                          try {
-                            if (typeof response === 'string') {
-                              return response;
-                            }
-                            return JSON.stringify(response, null, 2);
-                          } catch {
-                            return String(response);
-                          }
-                        })() as string
-                      }
-                    </pre>
-                  </div>
-                </div>
-              )}
-              {selectedRecipe.recipe.context && selectedRecipe.recipe.context.length > 0 && (
-                <div>
-                  <h4 className="text-sm font-medium text-text-standard mb-2">Context</h4>
-                  <div className="space-y-2">
-                    {selectedRecipe.recipe.context.map((contextItem, index) => (
-                      <div
-                        key={index}
-                        className="bg-background-muted border border-border-subtle p-2 rounded text-sm text-text-muted font-mono"
-                      >
-                        {contextItem}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {selectedRecipe.recipe.author && (
-                <div>
-                  <h4 className="text-sm font-medium text-text-standard mb-2">Author</h4>
-                  <div className="bg-background-muted border border-border-subtle p-3 rounded-lg">
-                    {selectedRecipe.recipe.author.contact && (
-                      <div className="text-sm text-text-muted mb-1">
-                        <span className="font-medium">Contact:</span>{' '}
-                        {selectedRecipe.recipe.author.contact}
-                      </div>
-                    )}
-                    {selectedRecipe.recipe.author.metadata && (
-                      <div className="text-sm text-text-muted">
-                        <span className="font-medium">Metadata:</span>{' '}
-                        {selectedRecipe.recipe.author.metadata}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="flex justify-end gap-3 mt-6 pt-4 border-t border-border-subtle">
-              <Button onClick={() => setShowPreview(false)} variant="ghost">
-                Close
-              </Button>
-              <Button
-                onClick={() => {
-                  setShowPreview(false);
-                  handleLoadRecipe(selectedRecipe.recipe);
-                }}
-                variant="default"
-              >
-                Load Recipe
-              </Button>
-            </div>
-          </div>
-        </div>
+      {showEditor && selectedRecipe && (
+        <CreateEditRecipeModal
+          isOpen={showEditor}
+          onClose={handleEditorClose}
+          recipe={selectedRecipe.recipe}
+          recipeId={selectedRecipe.id}
+        />
       )}
 
-      {/* Use the extracted form components */}
       <ImportRecipeForm
         isOpen={showImportDialog}
         onClose={() => setShowImportDialog(false)}
         onSuccess={loadSavedRecipes}
       />
 
-      <CreateRecipeForm
-        isOpen={showCreateDialog}
-        onClose={() => setShowCreateDialog(false)}
-        onSuccess={loadSavedRecipes}
-      />
+      {showCreateDialog && (
+        <CreateEditRecipeModal
+          isOpen={showCreateDialog}
+          onClose={() => {
+            setShowCreateDialog(false);
+            loadSavedRecipes();
+          }}
+          isCreateMode={true}
+        />
+      )}
+
+      {showScheduleDialog && scheduleRecipeManifest && (
+        <Dialog open={showScheduleDialog} onOpenChange={setShowScheduleDialog}>
+          <DialogContent className="max-w-md">
+            <DialogHeader>
+              <DialogTitle>
+                {intl.formatMessage(i18n.scheduleDialogTitle, {
+                  action: scheduleRecipeManifest.schedule_cron ? 'Edit' : 'Add',
+                })}
+              </DialogTitle>
+            </DialogHeader>
+            <div className="space-y-4">
+              <CronPicker
+                schedule={
+                  scheduleRecipeManifest.schedule_cron
+                    ? {
+                        id: scheduleRecipeManifest.id,
+                        source: '',
+                        cron: scheduleRecipeManifest.schedule_cron,
+                        lastRun: null,
+                        currentlyRunning: false,
+                        paused: false,
+                      }
+                    : null
+                }
+                onChange={setScheduleCron}
+                isValid={setScheduleIsValid}
+              />
+              <div className="flex gap-2 justify-end">
+                {scheduleRecipeManifest.schedule_cron && (
+                  <Button variant="outline" onClick={handleRemoveSchedule}>
+                    {intl.formatMessage(i18n.removeSchedule)}
+                  </Button>
+                )}
+                <Button variant="outline" onClick={() => setShowScheduleDialog(false)}>
+                  {intl.formatMessage(i18n.cancel)}
+                </Button>
+                <Button onClick={handleSaveSchedule} disabled={!scheduleValid}>
+                  {intl.formatMessage(i18n.save)}
+                </Button>
+              </div>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
+
+      {showSlashCommandDialog && slashCommandRecipeManifest && (
+        <Dialog open={showSlashCommandDialog} onOpenChange={setShowSlashCommandDialog}>
+          <DialogContent className="max-w-md">
+            <DialogHeader>
+              <DialogTitle>{intl.formatMessage(i18n.slashCommandTitle)}</DialogTitle>
+            </DialogHeader>
+            <div className="space-y-4">
+              <div>
+                <p className="text-sm text-muted-foreground mb-3">
+                  {intl.formatMessage(i18n.slashCommandDescription)}
+                </p>
+                <div className="flex gap-2 items-center">
+                  <span className="text-muted-foreground">/</span>
+                  <input
+                    type="text"
+                    value={slashCommand}
+                    onChange={(e) => setSlashCommand(e.target.value)}
+                    placeholder={intl.formatMessage(i18n.slashCommandPlaceholder)}
+                    className="flex-1 px-3 py-2 border rounded text-sm"
+                  />
+                </div>
+                {slashCommand && (
+                  <p className="text-xs text-muted-foreground mt-2">
+                    {intl.formatMessage(i18n.slashCommandUsageHint, { command: slashCommand })}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex gap-2 justify-end">
+                {slashCommandRecipeManifest.slash_command && (
+                  <Button variant="outline" onClick={handleRemoveSlashCommand}>
+                    {intl.formatMessage(i18n.remove)}
+                  </Button>
+                )}
+                <Button variant="outline" onClick={() => setShowSlashCommandDialog(false)}>
+                  {intl.formatMessage(i18n.cancel)}
+                </Button>
+                <Button onClick={handleSaveSlashCommand}>{intl.formatMessage(i18n.save)}</Button>
+              </div>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
     </>
   );
 }

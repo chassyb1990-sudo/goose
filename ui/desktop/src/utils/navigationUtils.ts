@@ -1,7 +1,8 @@
-import { NavigateFunction } from 'react-router-dom';
+import type { NavigateFunction } from 'react-router';
+import type { Recipe } from '../recipe';
+import { UserInput } from '../types/message';
 
 export type View =
-  | 'welcome'
   | 'chat'
   | 'pair'
   | 'settings'
@@ -13,27 +14,23 @@ export type View =
   | 'settingsV2'
   | 'sessions'
   | 'schedules'
-  | 'sharedSession'
   | 'loading'
-  | 'recipeEditor'
   | 'recipes'
+  | 'skills'
   | 'permission';
 
-// TODO(Douwe): check these for usage, especially key: string for resetChat
 export type ViewOptions = {
-  extensionId?: string;
   showEnvVars?: boolean;
   deepLinkConfig?: unknown;
-  sessionDetails?: unknown;
   error?: string;
-  baseUrl?: string;
-  config?: unknown;
+  recipe?: Recipe;
   parentView?: View;
   parentViewOptions?: ViewOptions;
   disableAnimation?: boolean;
-  initialMessage?: string;
-  resetChat?: boolean;
-  shareToken?: string;
+  initialMessage?: UserInput;
+  resumeSessionId?: string;
+  startLiveVoice?: boolean;
+  pendingScheduleDeepLink?: string;
 };
 
 export const createNavigationHandler = (navigate: NavigateFunction) => {
@@ -42,9 +39,19 @@ export const createNavigationHandler = (navigate: NavigateFunction) => {
       case 'chat':
         navigate('/', { state: options });
         break;
-      case 'pair':
-        navigate('/pair', { state: options });
+      case 'pair': {
+        // Put resumeSessionId in URL search params (not just state) so that:
+        // 1. The sidebar can read it to highlight the active session
+        // 2. Page refresh preserves which session is active
+        // 3. Browser back/forward navigation works correctly
+        const searchParams = new URLSearchParams();
+        if (options?.resumeSessionId) {
+          searchParams.set('resumeSessionId', options.resumeSessionId);
+        }
+        const url = searchParams.toString() ? `/pair?${searchParams.toString()}` : '/pair';
+        navigate(url, { state: options });
         break;
+      }
       case 'settings':
         navigate('/settings', { state: options });
         break;
@@ -57,20 +64,14 @@ export const createNavigationHandler = (navigate: NavigateFunction) => {
       case 'recipes':
         navigate('/recipes', { state: options });
         break;
+      case 'skills':
+        navigate('/skills', { state: options });
+        break;
       case 'permission':
         navigate('/permission', { state: options });
         break;
       case 'ConfigureProviders':
         navigate('/configure-providers', { state: options });
-        break;
-      case 'sharedSession':
-        navigate('/shared-session', { state: options });
-        break;
-      case 'recipeEditor':
-        navigate('/recipe-editor', { state: options });
-        break;
-      case 'welcome':
-        navigate('/welcome', { state: options });
         break;
       case 'extensions':
         navigate('/extensions', { state: options });

@@ -1,185 +1,176 @@
-import { Message } from './types/message';
-import {
-  getSessionHistory,
-  listSessions,
-  SessionInfo,
-  Message as ApiMessage,
-  SessionMetadata,
-} from './api';
-import { convertApiMessageToFrontendMessage } from './components/context_management';
-import { getApiUrl } from './config';
+import type { Session } from './types/session';
+import type { ExtensionConfig } from './types/extensions';
+import type { GooseExtension } from '@aaif/goose-acp-client';
+import type { setViewType } from './hooks/useNavigation';
+import type { FixedExtensionEntry } from './components/ConfigContext';
+import { AppEvents } from './constants/events';
+import { acpChatSessionController } from './acp/chatSessionController';
+import { getConfiguredGooseExtensions, gooseExtensionName } from './acp/extensions';
+import { beginConfiguredRecipeParameterScope } from './acp/recipeParamRequests';
+import { getAcpFeatureCapabilities } from './acp/capabilities';
+import { RecipeDeclinedError, RecipeParameterScopesUnsupportedError } from './acp/errors';
+import { decodeRecipe } from './acp/recipe';
+import { scanRecipe, type Recipe } from './recipe';
+import { listSavedRecipes } from './recipe/recipe_management';
+import { requestRecipeConsent } from './recipe/consent';
 
-// Helper function to ensure working directory is set
-export function ensureWorkingDir(metadata: Partial<SessionMetadata>): SessionMetadata {
-  return {
-    description: metadata.description || '',
-    message_count: metadata.message_count || 0,
-    total_tokens: metadata.total_tokens || null,
-    working_dir: metadata.working_dir || process.env.HOME || '',
-    accumulated_input_tokens: metadata.accumulated_input_tokens || null,
-    accumulated_output_tokens: metadata.accumulated_output_tokens || null,
-    accumulated_total_tokens: metadata.accumulated_total_tokens || null,
-  };
-}
-
-export interface Session {
-  id: string;
-  path: string;
-  modified: string;
-  metadata: SessionMetadata;
-}
-
-export interface SessionDetails {
-  sessionId: string;
-  metadata: SessionMetadata;
-  messages: Message[];
-}
-
-/**
- * Generate a session ID in the format yyyymmdd_hhmmss
- */
-export function generateSessionId(): string {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  const day = String(now.getDate()).padStart(2, '0');
-  const hours = String(now.getHours()).padStart(2, '0');
-  const minutes = String(now.getMinutes()).padStart(2, '0');
-  const seconds = String(now.getSeconds()).padStart(2, '0');
-
-  return `${year}${month}${day}_${hours}${minutes}${seconds}`;
-}
-
-/**
- * Fetches all available sessions from the API
- * @returns Promise with sessions data
- */
-/**
- * Fetches all available sessions from the API
- * @returns Promise with an array of Session objects
- */
-export async function fetchSessions(): Promise<Session[]> {
-  const response = await listSessions<true>();
-
-  // Check if the response has the expected structure
-  if (response && response.data && response.data.sessions) {
-    // Since the API returns SessionInfo, we need to convert to Session
-    const sessions = response.data.sessions
-      .filter(
-        (sessionInfo: SessionInfo) => sessionInfo.metadata && sessionInfo.metadata.message_count > 0
-      )
-      .map(
-        (sessionInfo: SessionInfo): Session => ({
-          id: sessionInfo.id,
-          path: sessionInfo.path,
-          modified: sessionInfo.modified,
-          metadata: ensureWorkingDir(sessionInfo.metadata),
-        })
-      );
-
-    // order sessions by 'modified' date descending
-    sessions.sort(
-      (a: Session, b: Session) => new Date(b.modified).getTime() - new Date(a.modified).getTime()
-    );
-
-    return sessions;
-  } else {
-    throw new Error('Unexpected response format from listSessions');
+export function getSessionDisplayName(session: Session): string {
+  if (session.user_set_name) {
+    return session.name;
   }
-}
-
-/**
- * Fetches details for a specific session
- * @param sessionId The ID of the session to fetch
- * @returns Promise with session details
- */
-export async function fetchSessionDetails(sessionId: string): Promise<SessionDetails> {
-  const response = await getSessionHistory<true>({
-    path: { session_id: sessionId },
-  });
-
-  try {
-    // Convert the SessionHistoryResponse to a SessionDetails object
-    return {
-      sessionId: response.data.sessionId,
-      metadata: ensureWorkingDir(response.data.metadata),
-      messages: response.data.messages.map((message: ApiMessage) =>
-        convertApiMessageToFrontendMessage(message)
-      ), // slight diffs between backend and frontend Message obj
-    };
-  } catch (error) {
-    console.error(`Error fetching session details for ${sessionId}:`, error);
-    throw error;
+  if (session.recipe?.title) {
+    return session.recipe.title;
   }
+  return session.name;
+}
+
+interface CreateSessionOptions {
+  recipeDeeplink?: string;
+  recipeId?: string;
+  recipeParameters?: Record<string, string>;
+  scheduledJobId?: string;
+  extensionConfigs?: ExtensionConfig[];
+  allExtensions?: FixedExtensionEntry[];
 }
 
 /**
- * Updates the metadata for a specific session
- * @param sessionId The ID of the session to update
- * @param description The new description (name) for the session
- * @returns Promise that resolves when the update is complete
+ * Three-valued on purpose. `undefined` means the caller is not naming a set and the
+ * backend should use the configured one; `[]` means the user asked for a session with
+ * no extensions at all. Collapsing the two is what made an all-off selection come back
+ * with the default extensions.
  */
-export async function updateSessionMetadata(sessionId: string, description: string): Promise<void> {
-  const url = getApiUrl(`/sessions/${sessionId}/metadata`);
-  const secretKey = await window.electron.getSecretKey();
-
-  const response = await fetch(url, {
-    method: 'PUT',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Secret-Key': secretKey,
-    },
-    body: JSON.stringify({ description }),
-  });
-
-  if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`Failed to update session metadata: ${response.statusText} - ${errorText}`);
+function selectedExtensionConfigs(options?: CreateSessionOptions): ExtensionConfig[] | undefined {
+  if (options?.extensionConfigs) {
+    return options.extensionConfigs;
   }
-}
-
-/**
- * Resumes a session. Currently, this opens a new window with the session loaded.
- */
-export function resumeSession(session: SessionDetails | Session) {
-  const resumedSessionId = 'sessionId' in session ? session.sessionId : session.id;
-  console.log('Launching session in new window:', resumedSessionId);
-  const workingDir = session.metadata?.working_dir;
-  if (!workingDir) {
-    throw new Error('Cannot resume session: working directory is missing in session metadata');
+  if (options?.allExtensions) {
+    const enabled = options.allExtensions
+      .filter((extension) => extension.enabled)
+      .map((extension) => {
+        const { enabled: _enabled, ...config } = extension;
+        return config as ExtensionConfig;
+      });
+    // An empty configured list is also what this looks like before the config
+    // finishes loading, so it stays "not specified" rather than becoming an
+    // explicit empty selection. Only `extensionConfigs` can express that.
+    return enabled.length > 0 ? enabled : undefined;
   }
-
-  window.electron.createChatWindow(
-    undefined, // query
-    workingDir,
-    undefined, // version
-    resumedSessionId
-  );
+  return undefined;
 }
 
-/**
- * Deletes a specific session
- * @param sessionId The ID of the session to delete
- * @returns Promise that resolves when the deletion is complete
- */
-export async function deleteSession(sessionId: string): Promise<void> {
-  try {
-    const url = getApiUrl(`/sessions/${sessionId}/delete`);
-    const secretKey = await window.electron.getSecretKey();
+async function resolveGooseExtensions(
+  selected: ExtensionConfig[] | undefined
+): Promise<GooseExtension[] | undefined> {
+  if (selected === undefined) {
+    return undefined;
+  }
+  if (selected.length === 0) {
+    return [];
+  }
+  const selectedNames = new Set(selected.map((config) => config.name));
+  return (await getConfiguredGooseExtensions())
+    .filter((entry) => selectedNames.has(gooseExtensionName(entry.extension)))
+    .map((entry) => entry.extension);
+}
 
-    const response = await fetch(url, {
-      method: 'DELETE',
-      headers: {
-        'X-Secret-Key': secretKey,
-      },
-    });
-
-    if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(`Failed to delete session: ${response.statusText} - ${errorText}`);
+async function resolveRecipe(options?: CreateSessionOptions): Promise<Recipe | undefined> {
+  if (options?.recipeId) {
+    const entry = (await listSavedRecipes()).find((manifest) => manifest.id === options.recipeId);
+    if (!entry) {
+      throw new Error(`Recipe ${options.recipeId} was not found in the recipe library`);
     }
-  } catch (error) {
-    console.error(`Error deleting session ${sessionId}:`, error);
-    throw error;
+    return entry.recipe;
   }
+  if (options?.recipeDeeplink) {
+    return decodeRecipe(options.recipeDeeplink);
+  }
+  return undefined;
+}
+
+// Recipes can declare commands, endpoints, and shell checks that run as soon as the
+// session exists, so consent has to be settled before session/new is ever sent.
+async function ensureRecipeConsent(options?: CreateSessionOptions): Promise<void> {
+  const recipe = await resolveRecipe(options);
+  if (!recipe || (await window.electron.hasAcceptedRecipeBefore(recipe))) {
+    return;
+  }
+
+  const scan = await scanRecipe(recipe);
+  const accepted = await requestRecipeConsent({
+    recipe,
+    hasSecurityWarnings: scan.has_security_warnings,
+  });
+  if (!accepted) {
+    throw new RecipeDeclinedError();
+  }
+  await window.electron.recordRecipeHash(recipe);
+}
+
+async function createAcpSession(
+  workingDir: string,
+  options?: CreateSessionOptions
+): Promise<Session> {
+  await ensureRecipeConsent(options);
+
+  const configuredParameterScope = options?.recipeDeeplink
+    ? beginConfiguredRecipeParameterScope(options?.recipeParameters)
+    : undefined;
+  try {
+    if (configuredParameterScope) {
+      const capabilities = await getAcpFeatureCapabilities();
+      if (!capabilities.recipeParameterScopes) {
+        throw new RecipeParameterScopesUnsupportedError();
+      }
+    }
+    const gooseExtensions = await resolveGooseExtensions(selectedExtensionConfigs(options));
+    return await acpChatSessionController.createSession(workingDir, gooseExtensions, {
+      recipeId: options?.recipeId,
+      recipeDeeplink: options?.recipeDeeplink,
+      recipeParameterScopeId: configuredParameterScope?.id,
+      scheduledJobId: options?.scheduledJobId,
+    });
+  } finally {
+    configuredParameterScope?.finish();
+  }
+}
+
+export async function createSession(
+  workingDir: string,
+  options?: CreateSessionOptions
+): Promise<Session> {
+  return createAcpSession(workingDir, options);
+}
+
+export async function startNewSession(
+  initialText: string | undefined,
+  setView: setViewType,
+  workingDir: string,
+  options?: {
+    recipeDeeplink?: string;
+    recipeId?: string;
+    allExtensions?: FixedExtensionEntry[];
+  }
+): Promise<Session> {
+  const session = await createSession(workingDir, options);
+  window.dispatchEvent(new CustomEvent(AppEvents.SESSION_CREATED, { detail: { session } }));
+
+  const initialMessage = initialText ? { msg: initialText, images: [] } : undefined;
+
+  const eventDetail = {
+    sessionId: session.id,
+    initialMessage,
+  };
+
+  window.dispatchEvent(
+    new CustomEvent(AppEvents.ADD_ACTIVE_SESSION, {
+      detail: eventDetail,
+    })
+  );
+
+  setView('pair', {
+    disableAnimation: true,
+    initialMessage,
+    resumeSessionId: session.id,
+  });
+  return session;
 }

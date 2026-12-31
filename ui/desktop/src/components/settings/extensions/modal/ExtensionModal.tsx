@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useCallback, useMemo } from 'react';
 import { Button } from '../../../ui/button';
 import {
   Dialog,
@@ -12,11 +12,53 @@ import { ExtensionFormData } from '../utils';
 import EnvVarsSection from './EnvVarsSection';
 import HeadersSection from './HeadersSection';
 import ExtensionConfigFields from './ExtensionConfigFields';
-import { PlusIcon, Edit, Trash2, AlertTriangle } from 'lucide-react';
+import ExtensionConnectionTest from './ExtensionConnectionTest';
+import { PlusIcon, Edit, Trash2, AlertTriangle, Info } from 'lucide-react';
 import ExtensionInfoFields from './ExtensionInfoFields';
 import ExtensionTimeoutField from './ExtensionTimeoutField';
-import { upsertConfig } from '../../../../api/sdk.gen';
+import { acpUpsertConfig } from '../../../../acp/config';
 import { ConfirmationModal } from '../../../ui/ConfirmationModal';
+import { defineMessages, useIntl } from '../../../../i18n';
+
+const i18n = defineMessages({
+  deleteExtensionTitle: {
+    id: 'extensionModal.deleteExtensionTitle',
+    defaultMessage: 'Delete Extension "{name}"',
+  },
+  deleteDescription: {
+    id: 'extensionModal.deleteDescription',
+    defaultMessage: 'This will permanently remove this extension and all of its settings.',
+  },
+  installationNotes: {
+    id: 'extensionModal.installationNotes',
+    defaultMessage: 'Installation Notes',
+  },
+  cancel: {
+    id: 'extensionModal.cancel',
+    defaultMessage: 'Cancel',
+  },
+  confirmRemoval: {
+    id: 'extensionModal.confirmRemoval',
+    defaultMessage: 'Confirm removal',
+  },
+  removeExtension: {
+    id: 'extensionModal.removeExtension',
+    defaultMessage: 'Remove extension',
+  },
+  unsavedChangesTitle: {
+    id: 'extensionModal.unsavedChangesTitle',
+    defaultMessage: 'Unsaved Changes',
+  },
+  unsavedChangesMessage: {
+    id: 'extensionModal.unsavedChangesMessage',
+    defaultMessage:
+      'You have unsaved changes to the extension configuration. Are you sure you want to close without saving?',
+  },
+  closeWithoutSaving: {
+    id: 'extensionModal.closeWithoutSaving',
+    defaultMessage: 'Close Without Saving',
+  },
+});
 
 interface ExtensionModalProps {
   title: string;
@@ -37,51 +79,54 @@ export default function ExtensionModal({
   submitLabel,
   modalType,
 }: ExtensionModalProps) {
+  const intl = useIntl();
   const [formData, setFormData] = useState<ExtensionFormData>(initialData);
   const [showDeleteConfirmation, setShowDeleteConfirmation] = useState(false);
   const [submitAttempted, setSubmitAttempted] = useState(false);
   const [showCloseConfirmation, setShowCloseConfirmation] = useState(false);
   const [hasPendingEnvVars, setHasPendingEnvVars] = useState(false);
+  const [pendingEnvVar, setPendingEnvVar] = useState<{ key: string; value: string } | null>(null);
   const [hasPendingHeaders, setHasPendingHeaders] = useState(false);
+  const [pendingHeader, setPendingHeader] = useState<{ key: string; value: string } | null>(null);
 
   // Function to check if form has been modified
   const hasFormChanges = (): boolean => {
+    // Check basic fields
+    const nameChanged = formData.name !== initialData.name;
+    const descriptionChanged = formData.description !== initialData.description;
+    const typeChanged = formData.type !== initialData.type;
+    const timeoutChanged = formData.timeout !== initialData.timeout;
+
     // Check if command/endpoint has changed
     const commandChanged =
       (formData.type === 'stdio' && formData.cmd !== initialData.cmd) ||
-      (formData.type === 'sse' && formData.endpoint !== initialData.endpoint) ||
       (formData.type === 'streamable_http' && formData.endpoint !== initialData.endpoint);
 
     // Check if headers have changed
-    const headersChanged = formData.headers.some((header) => header.isEdited === true);
+    const headersEdited = formData.headers.some((header) => header.isEdited === true);
+    const headersAdded = formData.headers.length > initialData.headers.length;
+    const headersRemoved = formData.headers.length < initialData.headers.length;
 
     // Check if any environment variables have been modified
     const envVarsChanged = formData.envVars.some((envVar) => envVar.isEdited === true);
-
-    // Check if new env vars have been added
     const envVarsAdded = formData.envVars.length > initialData.envVars.length;
-
-    // Check if env vars have been removed
     const envVarsRemoved = formData.envVars.length < initialData.envVars.length;
 
-    // Check if any environment variable fields have text entered (even if not marked as edited)
-    const envVarsHaveText = formData.envVars.some(
-      (envVar) =>
-        (envVar.key.trim() !== '' || envVar.value.trim() !== '') &&
-        // Don't count placeholder values for existing secrets
-        envVar.value !== '••••••••'
-    );
-
-    // Check if there are pending environment variables being typed
+    // Check if there are pending environment variables or headers being typed
     const hasPendingInput = hasPendingEnvVars || hasPendingHeaders;
 
     return (
+      nameChanged ||
+      descriptionChanged ||
+      typeChanged ||
+      timeoutChanged ||
       commandChanged ||
-      headersChanged ||
+      headersEdited ||
+      headersAdded ||
+      headersRemoved ||
       envVarsChanged ||
       envVarsAdded ||
       envVarsRemoved ||
-      envVarsHaveText ||
       hasPendingInput
     );
   };
@@ -154,6 +199,19 @@ export default function ExtensionModal({
   };
 
   const handleHeaderChange = (index: number, field: 'key' | 'value', value: string) => {
+    if (field === 'key') {
+      if (value.includes(' ')) {
+        return;
+      }
+      const trimmedNewKey = value.trim();
+      const normalizedNewKey = trimmedNewKey.toLowerCase();
+      const isDuplicate = formData.headers.some(
+        (h, i) => i !== index && h.key.trim().toLowerCase() === normalizedNewKey
+      );
+      if (isDuplicate && trimmedNewKey !== '') {
+        return;
+      }
+    }
     const newHeaders = [...formData.headers];
     newHeaders[index][field] = value;
 
@@ -168,16 +226,26 @@ export default function ExtensionModal({
     });
   };
 
+  const handlePendingHeaderChange = useCallback(
+    (hasPending: boolean, header: { key: string; value: string } | null) => {
+      setHasPendingHeaders(hasPending);
+      setPendingHeader(header);
+    },
+    []
+  );
+
+  const handlePendingEnvVarChange = useCallback(
+    (hasPending: boolean, envVar: { key: string; value: string } | null) => {
+      setHasPendingEnvVars(hasPending);
+      setPendingEnvVar(envVar?.key.includes(' ') ? null : envVar);
+    },
+    []
+  );
+
   // Function to store a secret value
   const storeSecret = async (key: string, value: string) => {
     try {
-      await upsertConfig({
-        body: {
-          is_secret: true,
-          key: key,
-          value: value,
-        },
-      });
+      await acpUpsertConfig(key, value, true);
       return true;
     } catch (error) {
       console.error('Failed to store secret:', error);
@@ -204,7 +272,6 @@ export default function ExtensionModal({
   const isConfigValid = () => {
     return (
       (formData.type === 'stdio' && !!formData.cmd && formData.cmd.trim() !== '') ||
-      (formData.type === 'sse' && !!formData.endpoint && formData.endpoint.trim() !== '') ||
       (formData.type === 'streamable_http' &&
         !!formData.endpoint &&
         formData.endpoint.trim() !== '')
@@ -217,24 +284,30 @@ export default function ExtensionModal({
     );
   };
 
+  const draft = useMemo(
+    () => ({
+      ...formData,
+      timeout: formData.timeout == null ? undefined : Number(formData.timeout),
+      envVars: pendingEnvVar
+        ? [...formData.envVars, { ...pendingEnvVar, isEdited: true }]
+        : formData.envVars,
+      headers: pendingHeader
+        ? [...formData.headers, { ...pendingHeader, isEdited: true }]
+        : formData.headers,
+    }),
+    [formData, pendingEnvVar, pendingHeader]
+  );
+
   const isHeadersValid = () => {
-    return formData.headers.every(
+    return draft.headers.every(
       ({ key, value }) => (key === '' && value === '') || (key !== '' && value !== '')
     );
   };
 
   const isTimeoutValid = () => {
-    // Check if timeout is not undefined, null, or empty string
-    if (formData.timeout === undefined || formData.timeout === null) {
-      return false;
-    }
-
-    // Convert to number if it's a string
-    const timeoutValue =
-      typeof formData.timeout === 'string' ? Number(formData.timeout) : formData.timeout;
-
-    // Check if it's a valid number (not NaN) and is a positive number
-    return !isNaN(timeoutValue) && timeoutValue > 0;
+    return (
+      draft.timeout === undefined || (Number.isSafeInteger(draft.timeout) && draft.timeout > 0)
+    );
   };
 
   // Form validation
@@ -250,7 +323,7 @@ export default function ExtensionModal({
 
     if (isFormValid()) {
       // Only store env vars that have been edited (which includes new)
-      const secretPromises = formData.envVars
+      const secretPromises = draft.envVars
         .filter((envVar) => envVar.isEdited)
         .map(({ key, value }) => storeSecret(key, value));
 
@@ -259,13 +332,7 @@ export default function ExtensionModal({
         const results = await Promise.all(secretPromises);
 
         if (results.every((success) => success)) {
-          // Convert timeout to number if needed
-          const dataToSubmit = {
-            ...formData,
-            timeout:
-              typeof formData.timeout === 'string' ? Number(formData.timeout) : formData.timeout,
-          };
-          onSubmit(dataToSubmit);
+          onSubmit(draft);
           onClose();
         } else {
           console.error('Failed to store one or more secrets');
@@ -273,13 +340,13 @@ export default function ExtensionModal({
       } catch (error) {
         console.error('Error during submission:', error);
       }
-    } else {
-      console.log('Form validation failed');
     }
   };
 
   // Update title based on current state
-  const modalTitle = showDeleteConfirmation ? `Delete Extension "${formData.name}"` : title;
+  const modalTitle = showDeleteConfirmation
+    ? intl.formatMessage(i18n.deleteExtensionTitle, { name: formData.name })
+    : title;
 
   return (
     <>
@@ -291,20 +358,30 @@ export default function ExtensionModal({
               {modalTitle}
             </DialogTitle>
             {showDeleteConfirmation && (
-              <DialogDescription>
-                This will permanently remove this extension and all of its settings.
-              </DialogDescription>
+              <DialogDescription>{intl.formatMessage(i18n.deleteDescription)}</DialogDescription>
             )}
           </DialogHeader>
 
           {showDeleteConfirmation ? (
             <div className="py-4">
-              <p className="text-textStandard">
-                This will permanently remove this extension and all of its settings.
-              </p>
+              <p className="text-text-primary">{intl.formatMessage(i18n.deleteDescription)}</p>
             </div>
           ) : (
             <div className="py-4 space-y-6">
+              {formData.installation_notes && (
+                <div className="bg-background-secondary border border-border-primary rounded-lg p-4">
+                  <div className="flex items-start gap-2">
+                    <Info className="h-5 w-5 text-blue-400 shrink-0 mt-0.5" />
+                    <div>
+                      <h4 className="text-sm font-medium text-text-primary mb-1">
+                        {intl.formatMessage(i18n.installationNotes)}
+                      </h4>
+                      <p className="text-sm text-text-secondary">{formData.installation_notes}</p>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {/* Form Fields */}
               {/* Name and Type */}
               <ExtensionInfoFields
@@ -315,8 +392,7 @@ export default function ExtensionModal({
                 submitAttempted={submitAttempted}
               />
 
-              {/* Divider */}
-              <hr className="border-t border-borderSubtle" />
+              <hr className="border-t border-border-primary" />
 
               {/* Command */}
               <div>
@@ -330,53 +406,64 @@ export default function ExtensionModal({
                 />
                 <div className="mb-4" />
                 <ExtensionTimeoutField
-                  timeout={formData.timeout || 300}
+                  timeout={formData.timeout}
                   onChange={(key, value) => setFormData({ ...formData, [key]: value })}
-                  submitAttempted={submitAttempted}
+                  invalid={submitAttempted && !isTimeoutValid()}
                 />
               </div>
 
-              {/* Divider */}
-              <hr className="border-t border-borderSubtle" />
+              {(formData.type === 'stdio' || formData.type === 'streamable_http') && (
+                <>
+                  <hr className="border-t border-border-primary" />
 
-              {/* Environment Variables */}
-              <div>
-                <EnvVarsSection
-                  envVars={formData.envVars}
-                  onAdd={handleAddEnvVar}
-                  onRemove={handleRemoveEnvVar}
-                  onChange={handleEnvVarChange}
-                  submitAttempted={submitAttempted}
-                  onPendingInputChange={setHasPendingEnvVars}
+                  <div>
+                    <EnvVarsSection
+                      envVars={formData.envVars}
+                      onAdd={handleAddEnvVar}
+                      onRemove={handleRemoveEnvVar}
+                      onChange={handleEnvVarChange}
+                      submitAttempted={submitAttempted}
+                      onPendingInputChange={handlePendingEnvVarChange}
+                    />
+                  </div>
+                </>
+              )}
+
+              {formData.type === 'streamable_http' && (
+                <>
+                  {/* Divider */}
+                  <hr className="border-t border-border-primary" />
+
+                  <div>
+                    <HeadersSection
+                      headers={formData.headers}
+                      onAdd={handleAddHeader}
+                      onRemove={handleRemoveHeader}
+                      onChange={handleHeaderChange}
+                      submitAttempted={submitAttempted}
+                      onPendingInputChange={handlePendingHeaderChange}
+                    />
+                  </div>
+                </>
+              )}
+              {formData.type !== 'builtin' && (
+                <ExtensionConnectionTest
+                  draft={draft}
+                  disabled={
+                    !isFormValid() ||
+                    (hasPendingEnvVars && !pendingEnvVar) ||
+                    (formData.type === 'streamable_http' && hasPendingHeaders && !pendingHeader)
+                  }
                 />
-              </div>
+              )}
             </div>
-          )}
-
-          {/* Request Headers - Only for streamable_http */}
-          {formData.type === 'streamable_http' && (
-            <>
-              {/* Divider */}
-              <hr className="border-t border-borderSubtle mb-4" />
-
-              <div className="mb-6">
-                <HeadersSection
-                  headers={formData.headers}
-                  onAdd={handleAddHeader}
-                  onRemove={handleRemoveHeader}
-                  onChange={handleHeaderChange}
-                  submitAttempted={submitAttempted}
-                  onPendingInputChange={setHasPendingHeaders}
-                />
-              </div>
-            </>
           )}
 
           <DialogFooter className="pt-2">
             {showDeleteConfirmation ? (
               <>
                 <Button variant="outline" onClick={() => setShowDeleteConfirmation(false)}>
-                  Cancel
+                  {intl.formatMessage(i18n.cancel)}
                 </Button>
                 <Button
                   onClick={() => {
@@ -388,7 +475,7 @@ export default function ExtensionModal({
                   variant="destructive"
                 >
                   <Trash2 className="h-4 w-4 mr-2" />
-                  Confirm removal
+                  {intl.formatMessage(i18n.confirmRemoval)}
                 </Button>
               </>
             ) : (
@@ -400,11 +487,11 @@ export default function ExtensionModal({
                     className="text-red-500 hover:text-red-600"
                   >
                     <Trash2 className="h-4 w-4 mr-2" />
-                    Remove extension
+                    {intl.formatMessage(i18n.removeExtension)}
                   </Button>
                 )}
                 <Button variant="outline" onClick={handleClose}>
-                  Cancel
+                  {intl.formatMessage(i18n.cancel)}
                 </Button>
                 <Button
                   data-testid="extension-submit-btn"
@@ -423,9 +510,9 @@ export default function ExtensionModal({
       {showCloseConfirmation && (
         <ConfirmationModal
           isOpen={showCloseConfirmation}
-          title="Unsaved Changes"
-          message="You have unsaved changes to the extension configuration. Are you sure you want to close without saving?"
-          confirmLabel="Close Without Saving"
+          title={intl.formatMessage(i18n.unsavedChangesTitle)}
+          message={intl.formatMessage(i18n.unsavedChangesMessage)}
+          confirmLabel={intl.formatMessage(i18n.closeWithoutSaving)}
           onConfirm={handleConfirmClose}
           onCancel={handleCancelClose}
         />

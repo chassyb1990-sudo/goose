@@ -1,38 +1,56 @@
+#![recursion_limit = "256"]
+
 use anyhow::Result;
 use goose_cli::cli::cli;
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    if let Err(e) = goose_cli::logging::setup_logging(None, None) {
-        eprintln!("Warning: Failed to initialize telemetry: {}", e);
+/// Enable ANSI/VT escape sequence processing on Windows Console Host.
+///
+/// Without this, spinners and progress bars from cliclack/indicatif render as
+/// repeated new lines instead of updating in place, because Windows Console Host
+/// does not process ANSI escapes by default.
+#[cfg(windows)]
+fn enable_windows_vt_processing() {
+    // colors_supported() has the side effect of calling SetConsoleMode with
+    // ENABLE_VIRTUAL_TERMINAL_PROCESSING on the underlying console handle.
+    let _ = console::Term::stdout().features().colors_supported();
+    let _ = console::Term::stderr().features().colors_supported();
+}
+
+async fn run() -> Result<()> {
+    if let Err(e) = goose_cli::logging::setup_logging(None) {
+        eprintln!("Warning: Failed to initialize logging: {}", e);
     }
+
+    #[cfg(feature = "online-model-meta")]
+    goose::model_catalog::initialize();
 
     let result = cli().await;
 
-    // Only wait for telemetry flush if OTLP is configured
-    let should_wait = goose::config::Config::global()
-        .get_param::<String>("otel_exporter_otlp_endpoint")
-        .is_ok();
-
-    if should_wait {
-        // Use a shorter, dynamic wait with max timeout
-        let max_wait = tokio::time::Duration::from_millis(500);
-        let start = tokio::time::Instant::now();
-
-        // Give telemetry a chance to flush, but don't wait too long
-        while start.elapsed() < max_wait {
-            tokio::time::sleep(tokio::time::Duration::from_millis(50)).await;
-
-            // In future, we could check if there are pending spans/metrics here
-            // For now, we just do a quick wait to allow batch exports to complete
-            if start.elapsed() >= tokio::time::Duration::from_millis(200) {
-                break; // Most exports should complete within 200ms
-            }
-        }
-
-        // Then shutdown the providers
-        goose::tracing::shutdown_otlp();
+    #[cfg(feature = "otel")]
+    if goose::otel::otlp::is_otlp_initialized() {
+        goose::otel::otlp::shutdown_otlp();
     }
 
     result
+}
+
+fn main() -> Result<()> {
+    #[cfg(windows)]
+    enable_windows_vt_processing();
+
+    let handle = std::thread::Builder::new()
+        .name("goose-cli-main".to_string())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .expect("Failed to build Tokio runtime");
+            runtime.block_on(run())
+        })
+        .map_err(|e| anyhow::anyhow!("Failed to spawn goose-cli main thread: {}", e))?;
+
+    handle
+        .join()
+        .map_err(|_| anyhow::anyhow!("goose-cli main thread panicked"))?
 }

@@ -1,7 +1,7 @@
 ---
 title: Managing Tools
 hide_title: true
-description: Control and configure the tools and extensions that power your Goose workflows
+description: Control and configure the tools and extensions that power your goose workflows
 ---
 
 import Card from '@site/src/components/Card';
@@ -9,26 +9,31 @@ import styles from '@site/src/components/Card/styles.module.css';
 
 <h1 className={styles.pageTitle}>Managing Tools</h1>
 <p className={styles.pageDescription}>
-  Tools are specific functions within <a href="/goose/docs/getting-started/using-extensions">extensions</a> that give Goose its capabilities. Learn to control and customize how these tools work for you.
+  Tools are specific functions within <a href="/docs/getting-started/using-extensions">extensions</a> that give goose its capabilities. Learn to control and customize how these tools work for you.
 </p>
 
 <div className={styles.categorySection}>
   <h2 className={styles.categoryTitle}>📚 Documentation & Guides</h2>
   <div className={styles.cardGrid}>
     <Card 
-      title="Tool Permissions"
-      description="Configure fine-grained permissions to control which tools Goose can use and when, ensuring secure and controlled automation."
-      link="/docs/guides/managing-tools/tool-permissions"
+      title="goose Permissions"
+      description="Choose how much autonomy goose has when using tools, editing files, and taking action in a session."
+      link="/docs/guides/managing-tools/goose-permissions"
     />
     <Card 
-      title="Tool Selection Strategy"
-      description="Optimize tool selection with dynamic routing that loads only the tools you need, reducing context overhead and improving performance."
-      link="/docs/guides/managing-tools/tool-router"
+      title="Tool Permissions"
+      description="Configure fine-grained permissions to control which tools goose can use and when, ensuring secure and controlled automation."
+      link="/docs/guides/managing-tools/tool-permissions"
     />
     <Card 
       title="Adjust Tool Output"
       description="Customize how tool interactions are displayed, from detailed verbose output to clean concise summaries."
       link="/docs/guides/managing-tools/adjust-tool-output"
+    />
+    <Card 
+      title="Code Mode"
+      description="Programmatic approach that discovers and calls MCP tools on demand."
+      link="/docs/guides/managing-tools/code-mode"
     />
     <Card 
       title="Ollama Tool Shim"
@@ -56,5 +61,6 @@ import styles from '@site/src/components/Card/styles.module.css';
       description="Technical deep-dive into the challenges of tool calling with open-source models and the research behind toolshim solutions."
       link="/blog/2025/04/11/finetuning-toolshim"
     />
+
   </div>
 </div>

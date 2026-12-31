@@ -1,317 +1,347 @@
-/**
- * BaseChat Component
- *
- * BaseChat is the foundational chat component that provides the core conversational interface
- * for the Goose Desktop application. It serves as the shared base for both Hub and Pair components,
- * offering a flexible and extensible chat experience.
- *
- * Key Responsibilities:
- * - Manages the complete chat lifecycle (messages, input, submission, responses)
- * - Handles file drag-and-drop functionality with preview generation
- * - Integrates with multiple specialized hooks for chat engine, recipes, sessions, etc.
- * - Provides context management and session summarization capabilities
- * - Supports both user and assistant message rendering with tool call integration
- * - Manages loading states, error handling, and retry functionality
- * - Offers customization points through render props and configuration options
- *
- * Architecture:
- * - Uses a provider pattern (ChatContextManagerProvider) for state management
- * - Leverages composition through render props for flexible UI customization
- * - Integrates with multiple custom hooks for separation of concerns:
- *   - useChatEngine: Core chat functionality and API integration
- *   - useRecipeManager: Recipe/agent configuration management
- *   - useFileDrop: Drag-and-drop file handling with previews
- *   - useCostTracking: Token usage and cost calculation
- *
- * Customization Points:
- * - renderHeader(): Custom header content (used by Hub for insights/recipe controls)
- * - renderBeforeMessages(): Content before message list (used by Hub for SessionInsights)
- * - renderAfterMessages(): Content after message list
- * - customChatInputProps: Props passed to ChatInput for specialized behavior
- * - customMainLayoutProps: Props passed to MainPanelLayout
- * - contentClassName: Custom CSS classes for the content area
- *
- * File Handling:
- * - Supports drag-and-drop of files with visual feedback
- * - Generates image previews for supported file types
- * - Integrates dropped files with chat input for seamless attachment
- * - Uses data-drop-zone="true" to designate safe drop areas
- *
- * The component is designed to be the single source of truth for chat functionality
- * while remaining flexible enough to support different UI contexts (Hub vs Pair).
- */
-
-import React, { createContext, useContext, useEffect, useRef } from 'react';
-import { useLocation } from 'react-router-dom';
+import { AppEvents } from '../constants/events';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { defineMessages, useIntl } from '../i18n';
+import { useLocation, useNavigate } from 'react-router';
 import { SearchView } from './conversation/SearchView';
-import { AgentHeader } from './AgentHeader';
-import LayingEggLoader from './LayingEggLoader';
 import LoadingGoose from './LoadingGoose';
-import RecipeActivities from './recipes/RecipeActivities';
-import PopularChatTopics from './PopularChatTopics';
-import ProgressiveMessageList from './ProgressiveMessageList';
-import { View, ViewOptions } from '../utils/navigationUtils';
-import { ContextManagerProvider, useContextManager } from './context_management/ContextManager';
+import MessageList from './MessageList';
 import { MainPanelLayout } from './Layout/MainPanelLayout';
 import ChatInput from './ChatInput';
+import { ChatInputCard } from './ChatInputCard';
+import { SubagentSessionNotice } from './SubagentSessionNotice';
+import { Button } from './ui/button';
 import { ScrollArea, ScrollAreaHandle } from './ui/scroll-area';
-import { RecipeWarningModal } from './ui/RecipeWarningModal';
-import ParameterInputModal from './ParameterInputModal';
-import { useChatEngine } from '../hooks/useChatEngine';
-import { useRecipeManager } from '../hooks/useRecipeManager';
 import { useFileDrop } from '../hooks/useFileDrop';
-import { useCostTracking } from '../hooks/useCostTracking';
-import { Message } from '../types/message';
 import { ChatState } from '../types/chatState';
 import { ChatType } from '../types/chat';
-import { useToolCount } from './alerts/useToolCount';
+import { useIsMobile } from '../hooks/use-mobile';
+import { useNavigationContextSafe } from './Layout/NavigationContext';
+import { cn } from '../utils';
+import { useChatSession } from '../hooks/useChatSession';
+import { acpUpdateWorkingDir } from '../acp/sessions';
+import { useNavigation } from '../hooks/useNavigation';
+import { RecipeHeader } from './RecipeHeader';
+import type { Recipe } from '../recipe';
+import RecipeActivities from './recipes/RecipeActivities';
+import {
+  getTextAndImageContent,
+  type ImageData,
+  type Message,
+  type UserInput,
+} from '../types/message';
+import { useAutoSubmit } from '../hooks/useAutoSubmit';
+import { Goose } from './icons';
+import EnvironmentBadge from './GooseSidebar/EnvironmentBadge';
+import SessionActionsHeader from './SessionActionsHeader';
+import { isAcpRecovering, subscribeToAcpRecovery } from '../acp/acpConnection';
+import type { LiveVoiceAvailabilityResponse_unstable } from '@aaif/goose-acp-client';
+import { acpGetLiveVoiceAvailability } from '../acp/liveVoice';
+import type { LiveVoiceController } from '../liveVoice/useLiveVoice';
 
-// Context for sharing current model info
-const CurrentModelContext = createContext<{ model: string; mode: string } | null>(null);
-export const useCurrentModelInfo = () => useContext(CurrentModelContext);
+const NEW_LIVE_VOICE_GREETING = 'Hello! What can I help you with?';
+
+const i18n = defineMessages({
+  failedToLoadSession: {
+    id: 'baseChat.failedToLoadSession',
+    defaultMessage: 'Failed to Load Session',
+  },
+  goHome: {
+    id: 'baseChat.goHome',
+    defaultMessage: 'Go home',
+  },
+  retry: {
+    id: 'baseChat.retry',
+    defaultMessage: 'Retry',
+  },
+  reconnecting: {
+    id: 'baseChat.reconnecting',
+    defaultMessage: 'Connection lost. Reconnecting…',
+  },
+});
+
+const isUserMessage = (message: Message) => message.role === 'user';
 
 interface BaseChatProps {
-  chat: ChatType;
   setChat: (chat: ChatType) => void;
-  setView: (view: View, viewOptions?: ViewOptions) => void;
-  setIsGoosehintsModalOpen?: (isOpen: boolean) => void;
-  onMessageStreamFinish?: () => void;
-  onMessageSubmit?: (message: string) => void;
-  renderHeader?: () => React.ReactNode;
-  renderBeforeMessages?: () => React.ReactNode;
-  renderAfterMessages?: () => React.ReactNode;
-  customChatInputProps?: Record<string, unknown>;
-  customMainLayoutProps?: Record<string, unknown>;
-  contentClassName?: string;
-  disableSearch?: boolean;
-  showPopularTopics?: boolean;
-  suppressEmptyState?: boolean;
-  autoSubmit?: boolean;
-  loadingChat: boolean;
+  suppressEmptyState: boolean;
+  sessionId: string;
+  isActiveSession: boolean;
+  initialMessage?: UserInput;
+  noAutoSubmit?: boolean;
+  liveVoice: LiveVoiceController;
 }
 
-function BaseChatContent({
-  chat,
+export default function BaseChat({
   setChat,
-  setView,
-  setIsGoosehintsModalOpen,
-  onMessageStreamFinish,
-  onMessageSubmit,
-  renderHeader,
-  renderBeforeMessages,
-  renderAfterMessages,
-  customChatInputProps = {},
-  customMainLayoutProps = {},
-  contentClassName = '',
-  disableSearch = false,
-  showPopularTopics = false,
-  suppressEmptyState = false,
-  autoSubmit = false,
-  loadingChat = false,
+  sessionId,
+  initialMessage,
+  noAutoSubmit,
+  isActiveSession,
+  liveVoice,
 }: BaseChatProps) {
+  const intl = useIntl();
   const location = useLocation();
+  const navigate = useNavigate();
   const scrollRef = useRef<ScrollAreaHandle>(null);
-
+  const chatInputRef = useRef<HTMLTextAreaElement>(null);
   const disableAnimation = location.state?.disableAnimation || false;
+  const shouldStartLiveVoice = location.state?.startLiveVoice === true;
   const [hasStartedUsingRecipe, setHasStartedUsingRecipe] = React.useState(false);
-  const [currentRecipeTitle, setCurrentRecipeTitle] = React.useState<string | null>(null);
-  const { isCompacting, handleManualCompaction } = useContextManager();
-
-  // Timeout ref for debouncing auto-scroll
-  const autoScrollTimeoutRef = useRef<number | null>(null);
-  // Track if user was following when agent started responding
-  const wasFollowingRef = useRef<boolean>(true);
-
-  const isNearBottom = React.useCallback(() => {
-    if (!scrollRef.current) return false;
-
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const viewport = scrollRef.current as any;
-    if (!viewport.viewportRef?.current) return false;
-
-    const viewportElement = viewport.viewportRef.current;
-    const { scrollHeight, scrollTop, clientHeight } = viewportElement;
-    const scrollBottom = scrollTop + clientHeight;
-    const distanceFromBottom = scrollHeight - scrollBottom;
-
-    return distanceFromBottom <= 100;
-  }, []);
-
-  // Function to auto-scroll if user was following when agent started
-  const conditionalAutoScroll = React.useCallback(() => {
-    // Clear any existing timeout
-    if (autoScrollTimeoutRef.current) {
-      clearTimeout(autoScrollTimeoutRef.current);
-    }
-
-    // Debounce the auto-scroll to prevent jumpy behavior and prevent multiple rapid scrolls
-    autoScrollTimeoutRef.current = window.setTimeout(() => {
-      // Only auto-scroll if user was following when the agent started responding
-      if (wasFollowingRef.current && scrollRef.current) {
-        scrollRef.current.scrollToBottom();
-      }
-    }, 150);
-  }, []);
-
-  useEffect(() => {
-    return () => {
-      if (autoScrollTimeoutRef.current) {
-        clearTimeout(autoScrollTimeoutRef.current);
-      }
-    };
-  }, []);
-
-  // Use shared chat engine
+  const [acpRecovering, setAcpRecovering] = useState(isAcpRecovering);
+  const [liveVoiceAvailability, setLiveVoiceAvailability] =
+    useState<LiveVoiceAvailabilityResponse_unstable | null>(null);
+  const isMobile = useIsMobile();
+  const navContext = useNavigationContextSafe();
+  const setView = useNavigation();
   const {
-    messages,
-    filteredMessages,
-    append,
-    chatState,
-    error,
-    setMessages,
-    input,
-    handleSubmit: engineHandleSubmit,
-    onStopGoose,
-    sessionTokenCount,
-    sessionInputTokens,
-    sessionOutputTokens,
-    localInputTokens,
-    localOutputTokens,
-    commandHistory,
-    toolCallNotifications,
-    sessionMetadata,
-    isUserMessage,
-    clearError,
-    onMessageUpdate,
-  } = useChatEngine({
-    chat,
-    setChat,
-    onMessageStreamFinish: () => {
-      conditionalAutoScroll();
-
-      // Call the original callback if provided
-      onMessageStreamFinish?.();
-    },
-    onMessageSent: () => {
-      wasFollowingRef.current = isNearBottom();
-
-      // Mark that user has started using the recipe
-      if (recipeConfig) {
-        setHasStartedUsingRecipe(true);
+    activeSessionId: activeLiveVoiceSessionId,
+    liveVoiceSessionId,
+    start: startSharedLiveVoice,
+  } = liveVoice;
+  const ownsLiveVoice = liveVoiceSessionId === sessionId;
+  const liveVoiceActiveInAnotherSession =
+    activeLiveVoiceSessionId !== null && activeLiveVoiceSessionId !== sessionId;
+  const startLiveVoice = useCallback(
+    async (initialCommentary?: string) => {
+      if (activeLiveVoiceSessionId && activeLiveVoiceSessionId !== sessionId) {
+        setView('pair', { resumeSessionId: activeLiveVoiceSessionId });
+        return;
       }
+      await startSharedLiveVoice(sessionId, initialCommentary);
     },
-  });
-
-  // Use shared recipe manager
-  const {
-    recipeConfig,
-    filteredParameters,
-    initialPrompt,
-    isGeneratingRecipe,
-    isParameterModalOpen,
-    setIsParameterModalOpen,
-    recipeParameters,
-    handleParameterSubmit,
-    handleAutoExecution,
-    recipeError,
-    setRecipeError,
-    isRecipeWarningModalOpen,
-    recipeAccepted,
-    handleRecipeAccept,
-    handleRecipeCancel,
-    hasSecurityWarnings,
-  } = useRecipeManager(chat, location.state?.recipeConfig);
-
-  // Reset recipe usage tracking when recipe changes
-  useEffect(() => {
-    const previousTitle = currentRecipeTitle;
-    const newTitle = recipeConfig?.title || null;
-    const hasRecipeChanged = newTitle !== currentRecipeTitle;
-
-    if (hasRecipeChanged) {
-      setCurrentRecipeTitle(newTitle);
-
-      const isSwitchingBetweenRecipes = previousTitle && newTitle;
-      const isInitialRecipeLoad = !previousTitle && newTitle && messages.length === 0;
-      const hasExistingConversation = newTitle && messages.length > 0;
-
-      if (isSwitchingBetweenRecipes) {
-        console.log('Switching from recipe:', previousTitle, 'to:', newTitle);
-        setHasStartedUsingRecipe(false);
-        setMessages([]);
-      } else if (isInitialRecipeLoad) {
-        setHasStartedUsingRecipe(false);
-      } else if (hasExistingConversation) {
-        setHasStartedUsingRecipe(true);
-      }
-    }
-  }, [recipeConfig?.title, currentRecipeTitle, messages.length, setMessages]);
-
-  // Handle recipe auto-execution
-  useEffect(() => {
-    const isProcessingResponse =
-      chatState !== ChatState.Idle && chatState !== ChatState.WaitingForUserInput;
-    handleAutoExecution(append, isProcessingResponse, () => {
-      setHasStartedUsingRecipe(true);
-    });
-  }, [handleAutoExecution, append, chatState]);
-
-  // Use shared file drop
+    [activeLiveVoiceSessionId, sessionId, setView, startSharedLiveVoice]
+  );
+  const isNavCollapsed = !navContext?.isNavExpanded;
+  const contentClassName = cn('pr-1 pb-10 pt-12', (isMobile || isNavCollapsed) && 'pt-16');
   const { droppedFiles, setDroppedFiles, handleDrop, handleDragOver } = useFileDrop();
+  const onStreamFinish = useCallback(() => {}, []);
 
-  // Use shared cost tracking
-  const { sessionCosts } = useCostTracking({
-    sessionInputTokens,
-    sessionOutputTokens,
-    localInputTokens,
-    localOutputTokens,
-    sessionMetadata,
+  const [pendingQuote, setPendingQuote] = useState<string | null>(null);
+  const [quoteButtonPos, setQuoteButtonPos] = useState<{ x: number; y: number } | null>(null);
+  const conversationRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const handleMouseUp = () => {
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || !sel.toString().trim()) {
+        setQuoteButtonPos(null);
+        return;
+      }
+      if (!conversationRef.current || !conversationRef.current.contains(sel.anchorNode)) {
+        setQuoteButtonPos(null);
+        return;
+      }
+      const range = sel.getRangeAt(0);
+      const rect = range.getBoundingClientRect();
+      setQuoteButtonPos({ x: rect.left + rect.width / 2, y: rect.top - 8 });
+    };
+
+    document.addEventListener('mouseup', handleMouseUp);
+    return () => document.removeEventListener('mouseup', handleMouseUp);
+  }, []);
+
+  useEffect(() => subscribeToAcpRecovery(setAcpRecovering), []);
+
+  const {
+    session,
+    messages,
+    chatState,
+    progressMessage,
+    updateSession,
+    handleSubmit,
+    onSteerQueuedMessage,
+    submitElicitationResponse,
+    stopStreaming,
+    retrySessionLoad,
+    refreshSession,
+    sessionLoadError,
+    tokenState,
+    notifications: toolCallNotifications,
+    pauseQueueOnStop,
+    queueProcessingBlocked,
+    hasActiveRun,
+    onMessageUpdate,
+  } = useChatSession({
+    sessionId,
+    onStreamFinish,
+  });
+  const appendToChat = useCallback(
+    (text: string) => handleSubmit({ msg: text, images: [] }),
+    [handleSubmit]
+  );
+
+  const sessionLoaded = session !== undefined;
+  const isSubagentSession = session?.session_type === 'sub_agent';
+  const liveVoiceChatBusy = chatState !== ChatState.Idle;
+
+  useEffect(() => {
+    if (!isActiveSession || !shouldStartLiveVoice || liveVoiceAvailability === null) {
+      return;
+    }
+
+    if (liveVoiceAvailability.status === 'ready') {
+      void startLiveVoice(NEW_LIVE_VOICE_GREETING);
+    }
+
+    navigate(location, {
+      replace: true,
+      state: { ...location.state, startLiveVoice: undefined },
+    });
+  }, [
+    isActiveSession,
+    shouldStartLiveVoice,
+    liveVoiceAvailability,
+    startLiveVoice,
+    location,
+    navigate,
+  ]);
+
+  useEffect(() => {
+    if (!isActiveSession || !sessionLoaded || acpRecovering || liveVoiceActiveInAnotherSession) {
+      setLiveVoiceAvailability(null);
+      return;
+    }
+
+    let current = true;
+    setLiveVoiceAvailability(null);
+    void acpGetLiveVoiceAvailability(sessionId).then(
+      (response) => {
+        if (current) {
+          setLiveVoiceAvailability(response);
+        }
+      },
+      () => {
+        if (current) {
+          setLiveVoiceAvailability(null);
+        }
+      }
+    );
+    return () => {
+      current = false;
+    };
+  }, [
+    acpRecovering,
+    hasActiveRun,
+    isActiveSession,
+    liveVoice.phase,
+    liveVoiceActiveInAnotherSession,
+    liveVoiceChatBusy,
+    session?.goose_mode,
+    sessionId,
+    sessionLoaded,
+  ]);
+
+  const handleWorkingDirChange = useCallback(
+    async (newDir: string) => {
+      if (!session) {
+        throw new Error('Cannot update working directory before ACP session is loaded');
+      }
+      await acpUpdateWorkingDir(session.id, newDir);
+      updateSession((currentSession) => ({ ...currentSession, working_dir: newDir }));
+    },
+    [session, updateSession]
+  );
+
+  const recipe = session?.recipe as Recipe | null | undefined;
+
+  // noAutoSubmit only suppresses auto-submitting the initial prompt of a fresh session
+  // (goose://new-session?prompt=...). Once the conversation has messages, later flows
+  // such as forks or resumes should auto-submit normally.
+  const suppressInitialAutoSubmit = noAutoSubmit && messages.length === 0;
+  const canAutoSubmit = !acpRecovering && !suppressInitialAutoSubmit;
+
+  useAutoSubmit({
+    sessionId,
+    session,
+    messages,
+    chatState,
+    initialMessage,
+    canAutoSubmit,
+    handleSubmit,
   });
 
   useEffect(() => {
-    window.electron.logInfo(
-      'Initial messages when resuming session: ' + JSON.stringify(chat.messages, null, 2)
+    let streamState: 'idle' | 'loading' | 'streaming' | 'error' = 'idle';
+    if (chatState === ChatState.LoadingConversation) {
+      streamState = 'loading';
+    } else if (
+      chatState === ChatState.Streaming ||
+      chatState === ChatState.Thinking ||
+      chatState === ChatState.Compacting
+    ) {
+      streamState = 'streaming';
+    } else if (sessionLoadError) {
+      streamState = 'error';
+    }
+
+    window.dispatchEvent(
+      new CustomEvent(AppEvents.SESSION_STATUS_UPDATE, {
+        detail: {
+          sessionId,
+          streamState,
+          messageCount: messages.length,
+        },
+      })
     );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [sessionId, chatState, messages.length, sessionLoadError]);
+
+  // Generate command history from user messages (most recent first)
+  const commandHistory = useMemo(() => {
+    return messages
+      .reduce<string[]>((history, message) => {
+        if (message.role === 'user') {
+          const text = getTextAndImageContent(message).textContent.trim();
+          if (text) {
+            history.push(text);
+          }
+        }
+        return history;
+      }, [])
+      .reverse();
+  }, [messages]);
+
+  const chatInputSubmit = (input: UserInput) => {
+    if (recipe && input.msg.trim()) {
+      setHasStartedUsingRecipe(true);
+    }
+    handleSubmit(input);
+  };
+
+  const sessionModel = session?.model_config?.model_name ?? null;
+  const sessionProvider = session?.provider_name ?? null;
+  const latestInference = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const message = messages[i];
+      if (
+        message.role === 'assistant' &&
+        message.metadata.userVisible &&
+        message.metadata.inference
+      ) {
+        return message.metadata.inference;
+      }
+    }
+    return null;
+  }, [messages]);
+
+  // Track if this is the initial render for session resuming
+  const initialRenderRef = useRef(true);
 
   // Auto-scroll when messages are loaded (for session resuming)
   const handleRenderingComplete = React.useCallback(() => {
-    if (scrollRef.current?.scrollToBottom) {
-      scrollRef.current.scrollToBottom();
+    // Only force scroll on the very first render
+    if (initialRenderRef.current && messages.length > 0) {
+      initialRenderRef.current = false;
+      if (scrollRef.current?.scrollToBottom) {
+        scrollRef.current.scrollToBottom();
+      }
+    } else if (scrollRef.current?.isFollowing) {
+      if (scrollRef.current?.scrollToBottom) {
+        scrollRef.current.scrollToBottom();
+      }
     }
-  }, []);
+  }, [messages.length]);
 
-  // Handle submit
-  const handleSubmit = (e: React.FormEvent) => {
-    const customEvent = e as unknown as CustomEvent;
-    const combinedTextFromInput = customEvent.detail?.value || '';
-
-    // Mark that user has started using the recipe when they submit a message
-    if (recipeConfig && combinedTextFromInput.trim()) {
-      setHasStartedUsingRecipe(true);
-    }
-
-    // Call the callback if provided (for Hub to handle navigation)
-    if (onMessageSubmit && combinedTextFromInput.trim()) {
-      onMessageSubmit(combinedTextFromInput);
-    }
-
-    engineHandleSubmit(combinedTextFromInput);
-  };
-
-  const toolCount = useToolCount(chat.sessionId);
-
-  // Wrapper for append that tracks recipe usage
-  const appendWithTracking = (text: string | Message) => {
-    // Mark that user has started using the recipe when they use append
-    if (recipeConfig) {
-      setHasStartedUsingRecipe(true);
-    }
-    append(text);
-  };
-
-  // Listen for global scroll-to-bottom requests (e.g., from MCP UI prompt actions)
+  // Listen for global scroll-to-bottom requests (e.g., from MCP App message actions)
   useEffect(() => {
     const handleGlobalScrollRequest = () => {
       // Add a small delay to ensure content has been rendered
@@ -322,28 +352,136 @@ function BaseChatContent({
       }, 200);
     };
 
-    window.addEventListener('scroll-chat-to-bottom', handleGlobalScrollRequest);
-    return () => window.removeEventListener('scroll-chat-to-bottom', handleGlobalScrollRequest);
+    window.addEventListener(AppEvents.SCROLL_CHAT_TO_BOTTOM, handleGlobalScrollRequest);
+    return () =>
+      window.removeEventListener(AppEvents.SCROLL_CHAT_TO_BOTTOM, handleGlobalScrollRequest);
   }, []);
+
+  useEffect(() => {
+    if (
+      isActiveSession &&
+      sessionId &&
+      chatInputRef.current &&
+      chatState !== ChatState.LoadingConversation
+    ) {
+      const timeoutId = setTimeout(() => {
+        chatInputRef.current?.focus();
+      }, 100);
+      return () => clearTimeout(timeoutId);
+    }
+    return undefined;
+  }, [isActiveSession, sessionId, chatState]);
+
+  useEffect(() => {
+    const handleSessionForked = (event: Event) => {
+      const customEvent = event as CustomEvent<{
+        newSessionId: string;
+        shouldStartAgent: boolean;
+        editedMessage: string;
+        editedImages: ImageData[];
+      }>;
+      window.dispatchEvent(new CustomEvent(AppEvents.SESSION_CREATED));
+      const { newSessionId, shouldStartAgent, editedMessage, editedImages } = customEvent.detail;
+
+      const params = new URLSearchParams();
+      params.set('resumeSessionId', newSessionId);
+      if (shouldStartAgent) {
+        params.set('shouldStartAgent', 'true');
+      }
+
+      navigate(`/pair?${params.toString()}`, {
+        state: {
+          disableAnimation: true,
+          initialMessage: { msg: editedMessage, images: editedImages },
+        },
+      });
+    };
+
+    window.addEventListener(AppEvents.SESSION_FORKED, handleSessionForked);
+
+    return () => {
+      window.removeEventListener(AppEvents.SESSION_FORKED, handleSessionForked);
+    };
+  }, [location.pathname, navigate]);
+
+  const lastSetNameRef = useRef<string>('');
+
+  useEffect(() => {
+    const currentSessionName = session?.name;
+    if (currentSessionName && currentSessionName !== lastSetNameRef.current) {
+      lastSetNameRef.current = currentSessionName;
+      setChat({
+        messages,
+        recipe,
+        sessionId,
+        name: currentSessionName,
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session?.name, setChat]);
+
+  const recipePrompt = messages.length === 0 ? (recipe?.prompt ?? '') : '';
+
+  const initialPrompt =
+    noAutoSubmit && messages.length === 0 && initialMessage?.msg
+      ? initialMessage.msg
+      : recipePrompt;
+
+  if (sessionLoadError) {
+    return (
+      <div className="h-full flex flex-col min-h-0">
+        <MainPanelLayout backgroundColor={'bg-background-primary'} removeTopPadding={true}>
+          <div className="flex flex-col flex-1 min-h-0 relative">
+            <div className="flex-1 flex items-center justify-center">
+              <div className="flex flex-col items-center justify-center p-8">
+                <div className="text-red-700 dark:text-red-300 bg-red-400/50 p-4 rounded-lg mb-4 max-w-md">
+                  <h3 className="font-semibold mb-2">
+                    {intl.formatMessage(i18n.failedToLoadSession)}
+                  </h3>
+                  <p className="text-sm">{sessionLoadError}</p>
+                </div>
+                <div className="flex gap-2">
+                  <Button variant="outline" onClick={() => void retrySessionLoad()}>
+                    {intl.formatMessage(i18n.retry)}
+                  </Button>
+                  <Button variant="outline" onClick={() => setView('chat')}>
+                    {intl.formatMessage(i18n.goHome)}
+                  </Button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </MainPanelLayout>
+      </div>
+    );
+  }
 
   return (
     <div className="h-full flex flex-col min-h-0">
-      <MainPanelLayout
-        backgroundColor={'bg-background-muted'}
-        removeTopPadding={true}
-        {...customMainLayoutProps}
-      >
-        {/* Loader when generating recipe */}
-        {isGeneratingRecipe && <LayingEggLoader />}
-
-        {/* Custom header */}
-        {renderHeader && renderHeader()}
-
+      <MainPanelLayout backgroundColor={'bg-background-primary'} removeTopPadding={true}>
         {/* Chat container with sticky recipe header */}
-        <div className="flex flex-col flex-1 mb-0.5 min-h-0 relative">
+        <div className="flex flex-col flex-1 min-h-0 relative">
+          {/* Goose watermark - top right */}
+          <div className="absolute top-[14px] right-4 z-[60] flex flex-row items-center gap-1">
+            <a
+              href="https://goose-docs.ai"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="no-drag flex flex-row items-center gap-1 hover:opacity-80 transition-opacity"
+            >
+              <Goose className="size-5 goose-icon-animation" />
+              <span className="text-sm leading-none text-text-secondary -translate-y-px">
+                goose
+              </span>
+            </a>
+            <EnvironmentBadge className="translate-y-px" />
+          </div>
+
+          <SessionActionsHeader session={session} onSessionChange={updateSession} />
+
           <ScrollArea
             ref={scrollRef}
-            className={`flex-1 bg-background-default rounded-b-2xl min-h-0 relative ${contentClassName}`}
+            className={`flex-1 min-h-0 relative ${contentClassName}`}
             autoScroll
             onDrop={handleDrop}
             onDragOver={handleDragOver}
@@ -351,231 +489,143 @@ function BaseChatContent({
             paddingX={6}
             paddingY={0}
           >
-            {/* Recipe agent header - sticky at top of chat container */}
-            {recipeConfig?.title && (
-              <div className="sticky top-0 z-10 bg-background-default px-0 -mx-6 mb-6 pt-6">
-                <AgentHeader
-                  title={recipeConfig.title}
-                  profileInfo={
-                    recipeConfig.profile
-                      ? `${recipeConfig.profile} - ${recipeConfig.mcps || 12} MCPs`
-                      : undefined
-                  }
-                  onChangeProfile={() => {
-                    console.log('Change profile clicked');
-                  }}
-                  showBorder={true}
-                />
+            {recipe?.title && (
+              <div className="sticky top-0 z-10 bg-background-primary px-0 -mx-6 mb-6 pt-6">
+                <RecipeHeader title={recipe.title} />
               </div>
             )}
 
-            {/* Custom content before messages */}
-            {renderBeforeMessages && renderBeforeMessages()}
-
-            {/* Recipe Activities - always show when recipe is active and accepted */}
-            {recipeConfig && recipeAccepted && !suppressEmptyState && (
+            {recipe && !isSubagentSession && (
               <div className={hasStartedUsingRecipe ? 'mb-6' : ''}>
                 <RecipeActivities
-                  append={(text: string) => appendWithTracking(text)}
-                  activities={
-                    Array.isArray(recipeConfig.activities) ? recipeConfig.activities : null
-                  }
-                  title={recipeConfig.title}
-                  parameterValues={recipeParameters || {}}
+                  append={appendToChat}
+                  activities={Array.isArray(recipe.activities) ? recipe.activities : null}
                 />
               </div>
             )}
 
-            {/* Messages or Popular Topics */}
-            {
-              loadingChat ? null : filteredMessages.length > 0 ||
-                (recipeConfig && recipeAccepted && hasStartedUsingRecipe) ? (
-                <>
-                  {disableSearch ? (
-                    // Render messages without SearchView wrapper when search is disabled
-                    <ProgressiveMessageList
-                      messages={filteredMessages}
-                      chat={chat}
+            {messages.length > 0 || recipe ? (
+              <>
+                <SearchView key={sessionId} className="mx-auto w-full max-w-3xl">
+                  <div ref={conversationRef}>
+                    <MessageList
+                      messages={messages}
+                      sessionId={sessionId}
                       toolCallNotifications={toolCallNotifications}
-                      append={append}
-                      appendMessage={(newMessage) => {
-                        const updatedMessages = [...messages, newMessage];
-                        setMessages(updatedMessages);
-                      }}
+                      append={isSubagentSession ? undefined : appendToChat}
                       isUserMessage={isUserMessage}
                       isStreamingMessage={chatState !== ChatState.Idle}
-                      onMessageUpdate={onMessageUpdate}
                       onRenderingComplete={handleRenderingComplete}
+                      onMessageUpdate={isSubagentSession ? undefined : onMessageUpdate}
+                      submitElicitationResponse={submitElicitationResponse}
                     />
-                  ) : (
-                    // Render messages with SearchView wrapper when search is enabled
-                    <SearchView>
-                      <ProgressiveMessageList
-                        messages={filteredMessages}
-                        chat={chat}
-                        toolCallNotifications={toolCallNotifications}
-                        append={append}
-                        appendMessage={(newMessage) => {
-                          const updatedMessages = [...messages, newMessage];
-                          setMessages(updatedMessages);
-                        }}
-                        isUserMessage={isUserMessage}
-                        isStreamingMessage={chatState !== ChatState.Idle}
-                        onMessageUpdate={onMessageUpdate}
-                        onRenderingComplete={handleRenderingComplete}
-                      />
-                    </SearchView>
-                  )}
+                  </div>
+                </SearchView>
 
-                  {error && (
-                    <>
-                      <div className="flex flex-col items-center justify-center p-4">
-                        <div className="text-red-700 dark:text-red-300 bg-red-400/50 p-3 rounded-lg mb-2">
-                          {error.message || 'Honk! Goose experienced an error while responding'}
-                        </div>
-
-                        {/* Action buttons for all errors including token limit errors */}
-                        <div className="flex gap-2 mt-2">
-                          <div
-                            className="px-3 py-2 text-center whitespace-nowrap cursor-pointer text-textStandard border border-borderSubtle hover:bg-bgSubtle rounded-full inline-block transition-all duration-150"
-                            onClick={async () => {
-                              clearError();
-
-                              await handleManualCompaction(messages, setMessages, append);
-                            }}
-                          >
-                            Summarize Conversation
-                          </div>
-                          <div
-                            className="px-3 py-2 text-center whitespace-nowrap cursor-pointer text-textStandard border border-borderSubtle hover:bg-bgSubtle rounded-full inline-block transition-all duration-150"
-                            onClick={async () => {
-                              // Find the last user message
-                              const lastUserMessage = messages.reduceRight(
-                                (found, m) => found || (m.role === 'user' ? m : null),
-                                null as Message | null
-                              );
-                              if (lastUserMessage) {
-                                await append(lastUserMessage);
-                              }
-                            }}
-                          >
-                            Retry Last Message
-                          </div>
-                        </div>
-                      </div>
-                    </>
-                  )}
-
-                  <div className="block h-8" />
-                </>
-              ) : !recipeConfig && showPopularTopics ? (
-                /* Show PopularChatTopics when no messages, no recipe, and showPopularTopics is true (Pair view) */
-                <PopularChatTopics append={(text: string) => append(text)} />
-              ) : null /* Show nothing when messages.length === 0 && suppressEmptyState === true */
-            }
-
-            {/* Custom content after messages */}
-            {renderAfterMessages && renderAfterMessages()}
+                <div className="block h-8" />
+              </>
+            ) : null}
           </ScrollArea>
 
-          {/* Fixed loading indicator at bottom left of chat container */}
-          {(chatState !== ChatState.Idle || loadingChat || isCompacting) && (
+          {chatState !== ChatState.Idle && (
             <div className="absolute bottom-1 left-4 z-20 pointer-events-none">
-              <LoadingGoose
-                message={
-                  loadingChat
-                    ? 'loading conversation...'
-                    : isCompacting
-                      ? 'goose is compacting the conversation...'
-                      : undefined
-                }
-                chatState={chatState}
-              />
+              <LoadingGoose chatState={chatState} message={progressMessage} />
             </div>
           )}
         </div>
 
-        <div
-          className={`relative z-10 ${disableAnimation ? '' : 'animate-[fadein_400ms_ease-in_forwards]'}`}
-        >
-          <ChatInput
-            sessionId={chat.sessionId}
-            handleSubmit={handleSubmit}
-            chatState={chatState}
-            onStop={onStopGoose}
-            commandHistory={commandHistory}
-            initialValue={input || ''}
-            setView={setView}
-            numTokens={sessionTokenCount}
-            inputTokens={sessionInputTokens || localInputTokens}
-            outputTokens={sessionOutputTokens || localOutputTokens}
-            droppedFiles={droppedFiles}
-            onFilesProcessed={() => setDroppedFiles([])} // Clear dropped files after processing
-            messages={messages}
-            setMessages={setMessages}
-            disableAnimation={disableAnimation}
-            sessionCosts={sessionCosts}
-            setIsGoosehintsModalOpen={setIsGoosehintsModalOpen}
-            recipeConfig={recipeConfig}
-            recipeAccepted={recipeAccepted}
-            initialPrompt={initialPrompt}
-            toolCount={toolCount || 0}
-            autoSubmit={autoSubmit}
-            append={append}
-            {...customChatInputProps}
-          />
-        </div>
-      </MainPanelLayout>
-
-      {/* Recipe Warning Modal */}
-      <RecipeWarningModal
-        isOpen={isRecipeWarningModalOpen}
-        onConfirm={handleRecipeAccept}
-        onCancel={handleRecipeCancel}
-        recipeDetails={{
-          title: recipeConfig?.title,
-          description: recipeConfig?.description,
-          instructions: recipeConfig?.instructions || undefined,
-        }}
-        hasSecurityWarnings={hasSecurityWarnings}
-      />
-
-      {/* Recipe Parameter Modal */}
-      {isParameterModalOpen && filteredParameters.length > 0 && (
-        <ParameterInputModal
-          parameters={filteredParameters}
-          onSubmit={handleParameterSubmit}
-          onClose={() => setIsParameterModalOpen(false)}
-        />
-      )}
-
-      {/* Recipe Error Modal */}
-      {recipeError && (
-        <div className="fixed inset-0 z-[300] flex items-center justify-center bg-black/50">
-          <div className="bg-background-default border border-borderSubtle rounded-lg p-6 w-96 max-w-[90vw]">
-            <h3 className="text-lg font-medium text-textProminent mb-4">Recipe Creation Failed</h3>
-            <p className="text-textStandard mb-6">{recipeError}</p>
-            <div className="flex justify-end">
-              <button
-                onClick={() => setRecipeError(null)}
-                className="px-4 py-2 bg-textProminent text-bgApp rounded-lg hover:bg-opacity-90 transition-colors"
-              >
-                OK
-              </button>
-            </div>
+        {acpRecovering && (
+          <div role="status" className="mx-4 mb-2 text-sm text-text-secondary">
+            {intl.formatMessage(i18n.reconnecting)}
           </div>
-        </div>
-      )}
+        )}
 
-      {/* No modals needed for the new simplified context manager */}
+        {quoteButtonPos && !isSubagentSession && (
+          <button
+            className="fixed z-50 -translate-x-1/2 -translate-y-full rounded-md bg-background-inverse px-2 py-1 text-xs font-medium text-text-inverse shadow-md hover:opacity-90"
+            style={{ left: quoteButtonPos.x, top: quoteButtonPos.y }}
+            onMouseDown={(e) => {
+              e.preventDefault();
+              const sel = window.getSelection();
+              const text = sel?.toString().trim() ?? '';
+              if (text) {
+                setPendingQuote(text);
+                sel?.removeAllRanges();
+              }
+              setQuoteButtonPos(null);
+            }}
+          >
+            Add to message
+          </button>
+        )}
+
+        {isSubagentSession ? (
+          <SubagentSessionNotice
+            refreshing={chatState === ChatState.LoadingConversation}
+            onRefresh={() => void refreshSession()}
+          />
+        ) : (
+          <ChatInputCard
+            className={cn(
+              'relative z-30 mx-auto mb-4 w-[calc(100%-2rem)] max-w-3xl',
+              !disableAnimation && 'animate-[fadein_400ms_ease-in_forwards]'
+            )}
+          >
+            <ChatInput
+              inputRef={chatInputRef}
+              sessionId={sessionId}
+              handleSubmit={chatInputSubmit}
+              chatState={chatState}
+              hasActiveRun={hasActiveRun}
+              onStop={stopStreaming}
+              onSteerQueuedMessage={onSteerQueuedMessage}
+              pauseQueueOnStop={pauseQueueOnStop}
+              queueProcessingBlocked={queueProcessingBlocked || acpRecovering}
+              commandHistory={commandHistory}
+              initialValue={initialPrompt}
+              setView={setView}
+              totalTokens={tokenState?.totalTokens ?? session?.usage?.total_tokens ?? undefined}
+              contextLimit={tokenState?.contextLimit}
+              accumulatedInputTokens={
+                tokenState?.accumulatedInputTokens ??
+                session?.accumulated_usage?.input_tokens ??
+                undefined
+              }
+              accumulatedOutputTokens={
+                tokenState?.accumulatedOutputTokens ??
+                session?.accumulated_usage?.output_tokens ??
+                undefined
+              }
+              accumulatedCost={
+                tokenState?.accumulatedCost ?? session?.accumulated_cost ?? undefined
+              }
+              droppedFiles={droppedFiles}
+              onFilesProcessed={() => setDroppedFiles([])} // Clear dropped files after processing
+              messages={messages}
+              disableAnimation={disableAnimation}
+              recipe={recipe}
+              initialPrompt={initialPrompt}
+              sessionModel={sessionModel}
+              sessionProvider={sessionProvider}
+              sessionLoaded={sessionLoaded}
+              workingDir={session?.working_dir}
+              onWorkingDirChange={handleWorkingDirChange}
+              latestInference={latestInference}
+              liveVoice={{
+                availability: liveVoiceAvailability,
+                phase: ownsLiveVoice ? liveVoice.phase : 'idle',
+                muted: ownsLiveVoice ? liveVoice.muted : false,
+                activeInAnotherSession: liveVoiceActiveInAnotherSession,
+                start: () => startLiveVoice(),
+                stop: liveVoice.stop,
+                toggleMute: liveVoice.toggleMute,
+              }}
+              appendQuote={pendingQuote}
+              onAppendQuoteConsumed={() => setPendingQuote(null)}
+            />
+          </ChatInputCard>
+        )}
+      </MainPanelLayout>
     </div>
-  );
-}
-
-export default function BaseChat(props: BaseChatProps) {
-  return (
-    <ContextManagerProvider>
-      <BaseChatContent {...props} />
-    </ContextManagerProvider>
   );
 }

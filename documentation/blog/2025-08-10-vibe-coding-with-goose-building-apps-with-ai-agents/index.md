@@ -290,7 +290,7 @@ The Architect agent established the technical foundation:
 - **File Structure**: Organized project with clear separation of concerns
 - **Dependencies**: Express, CORS, and child_process for calling Headless Goose
 
-The Architect also defined the API contract, which made it possible for the the next step where the frontend and backend developer agents can work in parallel.
+The Architect also defined the API contract, which made it possible for the next step where the frontend and backend developer agents can work in parallel.
 
 ### Step 4: Parallel Development
 This is where things got really interesting. We spun up two developer agents simultaneously:
@@ -394,9 +394,12 @@ What we demonstrated in this workshop hints at a fascinating future for software
 
 Want to try this yourself? Here's what you need:
 
-1. **Install and Configure Goose**: Follow the [quickstart guide](https://block.github.io/goose/docs/quickstart)
-2. **Enable Alpha Features**: Add `ALPHA_FEATURES: true` to your config
-3. **Start Small**: Try building a simple app first to get comfortable with the workflow
+1. **Install and Configure Goose**: Follow the [quickstart guide](https://goose-docs.ai/docs/quickstart)
+2. **Start Small**: Try building a simple app first to get comfortable with the workflow
+
+:::note
+As of version 1.10.0, subagents are no longer experimental and don't require enabling any feature flags.
+:::
 
 The [complete workshop materials](https://gist.github.com/angiejones/60ff19c08c5a3992e42adc8de3e96309) are available, including step-by-step instructions and cheat sheet prompts. 
 
@@ -413,12 +416,12 @@ Remember, this is about prototyping and exploration, not production deployment. 
 <head>
   <meta property="og:title" content="How 7 AI Agents Worked Together to Build an App in One Hour" />
   <meta property="og:type" content="article" />
-  <meta property="og:url" content="https://block.github.io/goose/blog/2025/08/10/vibe-coding-with-goose-building-apps-with-ai-agents" />
+  <meta property="og:url" content="https://goose-docs.ai/blog/2025/08/10/vibe-coding-with-goose-building-apps-with-ai-agents" />
   <meta property="og:description" content="Learn how to build a full-stack AI app in under an hour using Goose's multi-agent orchestration, from planning to QA testing." />
-  <meta property="og:image" content="https://block.github.io/goose/assets/images/header-image-b685ea475ff7b8ae3563317b347fddb0.png" />
+  <meta property="og:image" content="https://goose-docs.ai/assets/images/header-image-b685ea475ff7b8ae3563317b347fddb0.png" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta property="twitter:domain" content="block.github.io/goose" />
+  <meta property="twitter:domain" content="goose-docs.ai" />
   <meta name="twitter:title" content="How 7 AI Agents Worked Together to Build an App in One Hour" />
   <meta name="twitter:description" content="Learn how to build a full-stack AI app in under an hour using Goose's multi-agent orchestration, from planning to QA testing." />
-  <meta name="twitter:image" content="https://block.github.io/goose/assets/images/header-image-b685ea475ff7b8ae3563317b347fddb0.png" />
+  <meta name="twitter:image" content="https://goose-docs.ai/assets/images/header-image-b685ea475ff7b8ae3563317b347fddb0.png" />
 </head>

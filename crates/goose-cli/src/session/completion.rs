@@ -1,3 +1,5 @@
+use goose::agents::execute_commands::list_commands;
+use goose::config::{Config, GooseMode};
 use rustyline::completion::{Completer, FilenameCompleter, Pair};
 use rustyline::highlight::{CmdKind, Highlighter};
 use rustyline::hint::Hinter;
@@ -5,12 +7,13 @@ use rustyline::validate::Validator;
 use rustyline::{Context, Helper, Result};
 use std::borrow::Cow;
 use std::sync::Arc;
+use strum::VariantNames;
 
-use super::CompletionCache;
+use super::{CompletionCache, HintStatus};
 
-/// Completer for Goose CLI commands
+/// Completer for goose CLI commands
 pub struct GooseCompleter {
-    completion_cache: Arc<std::sync::RwLock<CompletionCache>>,
+    pub completion_cache: Arc<std::sync::RwLock<CompletionCache>>,
     filename_completer: FilenameCompleter,
 }
 
@@ -26,7 +29,7 @@ impl GooseCompleter {
     /// Complete prompt names for the /prompt command
     fn complete_prompt_names(&self, line: &str) -> Result<(usize, Vec<Pair>)> {
         // Get the prefix of the prompt name being typed
-        let prefix = if line.len() > 8 { &line[8..] } else { "" };
+        let prefix = line.get(8..).unwrap_or("");
 
         // Get available prompts from cache
         let cache = self.completion_cache.read().unwrap();
@@ -34,8 +37,8 @@ impl GooseCompleter {
         // Create completion candidates that match the prefix
         let candidates: Vec<Pair> = cache
             .prompts
-            .iter()
-            .flat_map(|(_, names)| names)
+            .values()
+            .flatten()
             .filter(|name| name.starts_with(prefix.trim()))
             .map(|name| Pair {
                 display: name.clone(),
@@ -81,7 +84,7 @@ impl GooseCompleter {
 
     /// Complete flags for the /mode command
     fn complete_mode_flags(&self, line: &str) -> Result<(usize, Vec<Pair>)> {
-        let modes = ["auto", "approve", "smart_approve", "chat"];
+        let modes = GooseMode::VARIANTS;
 
         let parts: Vec<&str> = line.split_whitespace().collect();
 
@@ -119,22 +122,137 @@ impl GooseCompleter {
         Ok((line.len(), vec![]))
     }
 
+    /// Complete skill names for the /skills command
+    fn complete_skill_names(&self, line: &str) -> Result<(usize, Vec<Pair>)> {
+        use goose::skills::list_installed_skills;
+
+        let cwd = std::env::current_dir().unwrap_or_default();
+        let skills = list_installed_skills(Some(&cwd));
+        let skill_names: Vec<String> = skills.iter().map(|s| s.name.clone()).collect();
+
+        let last = line.rsplit_once(' ').map_or("", |(_, w)| w);
+        let pos = line.len() - last.len();
+
+        let partial = last.to_lowercase();
+        let candidates: Vec<Pair> = skill_names
+            .iter()
+            .filter(|name| name.to_lowercase().starts_with(&partial))
+            .map(|name| Pair {
+                display: name.clone(),
+                replacement: format!("{} ", name),
+            })
+            .collect();
+
+        Ok((pos, candidates))
+    }
+
+    fn complete_model_names(&self, line: &str) -> Result<(usize, Vec<Pair>)> {
+        let after_cmd = line.strip_prefix("/model").unwrap_or("").trim_start();
+
+        if after_cmd == "--provider" || after_cmd.starts_with("--provider ") {
+            let flag_rest = after_cmd.strip_prefix("--provider").unwrap_or("").trim();
+            if after_cmd == "--provider" {
+                return Ok((line.len(), vec![]));
+            }
+
+            let parts: Vec<&str> = flag_rest.split_whitespace().collect();
+            let trailing_space = after_cmd.ends_with(' ');
+
+            if parts.is_empty() || (parts.len() == 1 && !trailing_space) {
+                let partial = if parts.is_empty() { "" } else { parts[0] };
+                let cache = self.completion_cache.read().unwrap();
+                let candidates: Vec<Pair> = cache
+                    .provider_names
+                    .iter()
+                    .filter(|name| name.starts_with(partial))
+                    .map(|name| Pair {
+                        display: name.clone(),
+                        replacement: format!("{} ", name),
+                    })
+                    .collect();
+                let pos = line.len() - partial.len();
+                return Ok((pos, candidates));
+            }
+
+            let provider_name = parts[0];
+            let partial = if parts.len() > 1 && !trailing_space {
+                parts[1]
+            } else {
+                ""
+            };
+            return self.models_completion_from_cache(provider_name, partial, line);
+        }
+
+        if after_cmd.starts_with("--") {
+            let flag_partial = &after_cmd;
+            if "--provider".starts_with(flag_partial) {
+                return Ok((
+                    line.len() - flag_partial.len(),
+                    vec![Pair {
+                        display: "--provider".to_string(),
+                        replacement: "--provider ".to_string(),
+                    }],
+                ));
+            }
+            return Ok((line.len(), vec![]));
+        }
+
+        let current_provider = {
+            let cache = self.completion_cache.read().unwrap();
+            if cache.current_session_provider.is_empty() {
+                Config::global().get_goose_provider().unwrap_or_default()
+            } else {
+                cache.current_session_provider.clone()
+            }
+        };
+        self.models_completion_from_cache(&current_provider, after_cmd, line)
+    }
+
+    fn models_completion_from_cache(
+        &self,
+        provider_name: &str,
+        partial: &str,
+        full_line: &str,
+    ) -> Result<(usize, Vec<Pair>)> {
+        let cache = self.completion_cache.read().unwrap();
+        let models = cache.provider_models.get(provider_name);
+        let candidates: Vec<Pair> = match models {
+            Some(names) if !names.is_empty() => names
+                .iter()
+                .filter(|name| name.starts_with(partial))
+                .map(|name| Pair {
+                    display: name.clone(),
+                    replacement: format!("{} ", name),
+                })
+                .collect(),
+            _ => vec![],
+        };
+        let pos = full_line.len() - partial.len();
+        Ok((pos, candidates))
+    }
+
     /// Complete slash commands
     fn complete_slash_commands(&self, line: &str) -> Result<(usize, Vec<Pair>)> {
-        // Define available slash commands
-        let commands = [
-            "/exit",
-            "/quit",
-            "/help",
-            "/?",
-            "/t",
-            "/extension",
-            "/builtin",
-            "/prompts",
-            "/prompt",
-            "/mode",
-            "/recipe",
+        let mut commands = vec![
+            "/exit".to_string(),
+            "/quit".to_string(),
+            "/help".to_string(),
+            "/?".to_string(),
+            "/t".to_string(),
+            "/extension".to_string(),
+            "/builtin".to_string(),
+            "/mode".to_string(),
+            "/model".to_string(),
+            "/new".to_string(),
+            "/rename".to_string(),
         ];
+        commands.extend(
+            list_commands()
+                .iter()
+                .map(|command| format!("/{}", command.name)),
+        );
+        commands.sort();
+        commands.dedup();
 
         // Find commands that match the prefix
         let matching_commands: Vec<Pair> = commands
@@ -156,7 +274,7 @@ impl GooseCompleter {
 
     /// Complete argument keys for a specific prompt
     fn complete_argument_keys(&self, line: &str) -> Result<(usize, Vec<Pair>)> {
-        let parts: Vec<&str> = line[8..].split_whitespace().collect();
+        let parts: Vec<&str> = line.get(8..).unwrap_or("").split_whitespace().collect();
 
         // We need at least the prompt name
         if parts.is_empty() {
@@ -368,8 +486,16 @@ impl Completer for GooseCompleter {
                 }
             }
 
+            if line.starts_with("/model") {
+                return self.complete_model_names(line);
+            }
+
             if line.starts_with("/mode") {
                 return self.complete_mode_flags(line);
+            }
+
+            if line.starts_with("/skills ") {
+                return self.complete_skill_names(line);
             }
 
             return Ok((pos, vec![]));
@@ -388,11 +514,30 @@ impl Hinter for GooseCompleter {
     type Hint = String;
 
     fn hint(&self, line: &str, _pos: usize, _ctx: &Context<'_>) -> Option<Self::Hint> {
-        // Only show hint when line is empty
-        if line.is_empty() {
-            Some("Press Enter to send, Ctrl-J for new line".to_string())
-        } else {
-            None
+        let cache = self.completion_cache.read().unwrap();
+
+        if !line.is_empty() && cache.hint_status != HintStatus::Default {
+            drop(cache);
+            let mut cache_write = self.completion_cache.write().unwrap();
+            cache_write.hint_status = HintStatus::Default;
+            return None;
+        }
+
+        if !line.is_empty() {
+            return None;
+        }
+
+        match cache.hint_status {
+            HintStatus::Interrupted => {
+                Some("Interrupted, what should goose work on instead?".to_string())
+            }
+            HintStatus::MaybeExit => {
+                Some("Press Ctrl+C again to exit, or type new instructions to continue".to_string())
+            }
+            HintStatus::Default => {
+                let newline_key = super::input::get_newline_key().to_ascii_uppercase();
+                Some(format!("Enter to send · Ctrl+{newline_key} newline"))
+            }
         }
     }
 }
@@ -443,31 +588,23 @@ mod tests {
         let mut cache = CompletionCache::new();
 
         // Add some test prompts
-        let mut extension1_prompts = Vec::new();
-        extension1_prompts.push("test_prompt1".to_string());
-        extension1_prompts.push("test_prompt2".to_string());
-        cache
-            .prompts
-            .insert("extension1".to_string(), extension1_prompts);
+        cache.prompts.insert(
+            "extension1".to_string(),
+            vec!["test_prompt1".to_string(), "test_prompt2".to_string()],
+        );
 
-        let mut extension2_prompts = Vec::new();
-        extension2_prompts.push("other_prompt".to_string());
         cache
             .prompts
-            .insert("extension2".to_string(), extension2_prompts);
+            .insert("extension2".to_string(), vec!["other_prompt".to_string()]);
 
         // Add prompt info with arguments
         let test_prompt1_args = vec![
-            PromptArgument {
-                name: "required_arg".to_string(),
-                description: Some("A required argument".to_string()),
-                required: Some(true),
-            },
-            PromptArgument {
-                name: "optional_arg".to_string(),
-                description: Some("An optional argument".to_string()),
-                required: Some(false),
-            },
+            PromptArgument::new("required_arg")
+                .with_description("A required argument")
+                .with_required(true),
+            PromptArgument::new("optional_arg")
+                .with_description("An optional argument")
+                .with_required(false),
         ];
 
         let test_prompt1_info = output::PromptInfo {
@@ -500,6 +637,24 @@ mod tests {
             .prompt_info
             .insert("other_prompt".to_string(), other_prompt_info);
 
+        cache.provider_names = vec![
+            "anthropic".to_string(),
+            "openai".to_string(),
+            "zai".to_string(),
+        ];
+        cache.current_session_provider = "anthropic".to_string();
+        cache.provider_models.insert(
+            "anthropic".to_string(),
+            vec!["claude-sonnet-4".to_string(), "claude-haiku-4".to_string()],
+        );
+        cache.provider_models.insert(
+            "openai".to_string(),
+            vec!["gpt-4.1".to_string(), "gpt-4.1-mini".to_string()],
+        );
+        cache
+            .provider_models
+            .insert("zai".to_string(), vec!["glm-4.5".to_string()]);
+
         Arc::new(RwLock::new(cache))
     }
 
@@ -519,16 +674,137 @@ mod tests {
         let (pos, candidates) = completer.complete_slash_commands("/e").unwrap();
         assert_eq!(pos, 0);
         // There might be multiple commands starting with "e" like "/exit" and "/extension"
-        assert!(candidates.len() >= 1);
+        assert!(!candidates.is_empty());
 
         // Test multiple matches
         let (pos, candidates) = completer.complete_slash_commands("/").unwrap();
         assert_eq!(pos, 0);
         assert!(candidates.len() > 1);
+        for command in list_commands() {
+            assert!(
+                candidates
+                    .iter()
+                    .any(|candidate| candidate.display == format!("/{}", command.name)),
+                "slash completion should list /{}",
+                command.name
+            );
+        }
 
         // Test no match
         let (_pos, candidates) = completer.complete_slash_commands("/nonexistent").unwrap();
         assert_eq!(candidates.len(), 0);
+    }
+
+    #[test]
+    fn test_complete_slash_commands_new() {
+        let cache = create_test_cache();
+        let completer = GooseCompleter::new(cache);
+
+        let (pos, candidates) = completer.complete_slash_commands("/new").unwrap();
+        assert_eq!(pos, 0);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].display, "/new");
+        assert_eq!(candidates[0].replacement, "/new ");
+    }
+
+    #[test]
+    fn test_complete_slash_commands_rename() {
+        let cache = create_test_cache();
+        let completer = GooseCompleter::new(cache);
+
+        let (pos, candidates) = completer.complete_slash_commands("/ren").unwrap();
+        assert_eq!(pos, 0);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].display, "/rename");
+        assert_eq!(candidates[0].replacement, "/rename ");
+    }
+
+    #[test]
+    fn test_complete_model_names() {
+        let cache = create_test_cache();
+        let completer = GooseCompleter::new(cache);
+
+        let (pos, candidates) = completer
+            .complete_model_names("/model --provider ")
+            .unwrap();
+        assert_eq!(pos, "/model --provider ".len());
+        assert!(candidates.len() >= 3);
+        assert!(candidates.iter().any(|c| c.display == "anthropic"));
+        assert!(candidates.iter().any(|c| c.display == "openai"));
+        assert!(candidates.iter().any(|c| c.display == "zai"));
+
+        let (pos, candidates) = completer
+            .complete_model_names("/model --provider a")
+            .unwrap();
+        assert_eq!(pos, "/model --provider ".len());
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].display, "anthropic");
+
+        let (pos, candidates) = completer
+            .complete_model_names("/model --provider anthropic ")
+            .unwrap();
+        assert_eq!(pos, "/model --provider anthropic ".len());
+        assert_eq!(candidates.len(), 2);
+        assert!(candidates.iter().any(|c| c.display == "claude-sonnet-4"));
+
+        let (pos, candidates) = completer
+            .complete_model_names("/model --provider anthropic claude-s")
+            .unwrap();
+        assert_eq!(pos, "/model --provider anthropic ".len());
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].display, "claude-sonnet-4");
+
+        let (pos, candidates) = completer.complete_model_names("/model --p").unwrap();
+        assert_eq!(pos, "/model ".len());
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].display, "--provider");
+    }
+
+    #[test]
+    fn test_complete_model_names_edge_cases() {
+        let cache = create_test_cache();
+        let completer = GooseCompleter::new(cache);
+
+        let (pos, candidates) = completer
+            .complete_model_names("/model --provider z")
+            .unwrap();
+        assert_eq!(pos, "/model --provider ".len());
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].display, "zai");
+
+        let (pos, candidates) = completer
+            .complete_model_names("/model --provider zai ")
+            .unwrap();
+        assert_eq!(pos, "/model --provider zai ".len());
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].display, "glm-4.5");
+
+        let (_pos, candidates) = completer
+            .complete_model_names("/model --provider nonexistent ")
+            .unwrap();
+        assert!(candidates.is_empty());
+
+        let (_pos, candidates) = completer
+            .complete_model_names("/model --provider anthropic nonexistent_model")
+            .unwrap();
+        assert!(candidates.is_empty());
+
+        let (_pos, candidates) = completer.complete_model_names("/model --xyz").unwrap();
+        assert!(candidates.is_empty());
+
+        let (_pos, candidates) = completer
+            .complete_model_names("/model --provider nosuchprovider")
+            .unwrap();
+        assert!(candidates.is_empty());
+
+        let (_pos, candidates) = completer.complete_model_names("/model ").unwrap();
+        assert!(candidates.iter().any(|c| c.display == "claude-sonnet-4"));
+        assert!(candidates.iter().any(|c| c.display == "claude-haiku-4"));
+
+        let (pos, candidates) = completer.complete_model_names("/model claude-s").unwrap();
+        assert_eq!(pos, "/model ".len());
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].display, "claude-sonnet-4");
     }
 
     #[test]

@@ -1,13 +1,56 @@
 import { useState, useEffect } from 'react';
 import { Button } from '../ui/button';
+import { defineMessages, useIntl } from '../../i18n';
+
+const i18n = defineMessages({
+  activitiesLabel: {
+    id: 'recipeActivityEditor.activitiesLabel',
+    defaultMessage: 'Activities',
+  },
+  activitiesDescription: {
+    id: 'recipeActivityEditor.activitiesDescription',
+    defaultMessage: 'The top-line prompts and activity buttons that will display in the recipe chat window.',
+  },
+  messageLabel: {
+    id: 'recipeActivityEditor.messageLabel',
+    defaultMessage: 'Message',
+  },
+  messageDescription: {
+    id: 'recipeActivityEditor.messageDescription',
+    defaultMessage: 'A formatted message that will appear at the top of the recipe. Supports markdown formatting.',
+  },
+  messagePlaceholder: {
+    id: 'recipeActivityEditor.messagePlaceholder',
+    defaultMessage: 'Enter a user facing introduction message for your recipe (supports **bold**, *italic*, `code`, etc.)',
+  },
+  activityButtonsLabel: {
+    id: 'recipeActivityEditor.activityButtonsLabel',
+    defaultMessage: 'Activity Buttons',
+  },
+  activityButtonsDescription: {
+    id: 'recipeActivityEditor.activityButtonsDescription',
+    defaultMessage: 'Clickable buttons that will appear below the message to help users interact with your recipe.',
+  },
+  addNewActivityPlaceholder: {
+    id: 'recipeActivityEditor.addNewActivityPlaceholder',
+    defaultMessage: 'Add new activity...',
+  },
+  addActivity: {
+    id: 'recipeActivityEditor.addActivity',
+    defaultMessage: 'Add activity',
+  },
+});
 
 export default function RecipeActivityEditor({
-  activities,
+  activities = [],
   setActivities,
+  onBlur,
 }: {
-  activities: string[];
+  activities?: string[];
   setActivities: (prev: string[]) => void;
+  onBlur?: () => void;
 }) {
+  const intl = useIntl();
   const [newActivity, setNewActivity] = useState('');
   const [messageContent, setMessageContent] = useState('');
 
@@ -30,6 +73,10 @@ export default function RecipeActivityEditor({
     if (newActivity.trim()) {
       setActivities([...activities, newActivity.trim()]);
       setNewActivity('');
+      // Trigger parameter extraction after adding activity
+      if (onBlur) {
+        onBlur();
+      }
     }
   };
 
@@ -54,28 +101,28 @@ export default function RecipeActivityEditor({
 
   return (
     <div>
-      <label htmlFor="activities" className="block text-md text-textProminent mb-2 font-bold">
-        Activities
+      <label htmlFor="activities" className="block text-md text-text-primary mb-2 font-bold">
+        {intl.formatMessage(i18n.activitiesLabel)}
       </label>
-      <p className="text-textSubtle space-y-2 pb-4">
-        The top-line prompts and activities that will display within your goose home page.
+      <p className="text-sm text-text-secondary space-y-2 pb-4">
+        {intl.formatMessage(i18n.activitiesDescription)}
       </p>
 
       {/* Message Field */}
-      <div className="mb-6">
-        <label htmlFor="message" className="block text-sm font-medium text-textStandard mb-2">
-          Message (Optional)
+      <div>
+        <label htmlFor="message" className="block text-sm font-medium text-text-primary mb-2">
+          {intl.formatMessage(i18n.messageLabel)}
         </label>
-        <p className="text-xs text-textSubtle mb-2">
-          A formatted message that will appear at the top of the recipe. Supports markdown
-          formatting.
+        <p className="text-xs text-text-secondary mb-2">
+          {intl.formatMessage(i18n.messageDescription)}
         </p>
         <textarea
           id="message"
           value={messageContent}
           onChange={(e) => handleMessageChange(e.target.value)}
-          className="w-full px-4 py-3 border rounded-lg bg-background-default text-textStandard placeholder-textPlaceholder focus:outline-none focus:ring-2 focus:ring-borderProminent resize-vertical"
-          placeholder="Enter a message for your recipe (supports **bold**, *italic*, `code`, etc.)"
+          onBlur={onBlur}
+          className="w-full px-4 py-3 border rounded-lg bg-background-primary text-text-primary placeholder:text-text-secondary focus:outline-none focus:ring-2 focus:ring-border-secondary resize-vertical"
+          placeholder={intl.formatMessage(i18n.messagePlaceholder)}
           rows={3}
           autoCorrect="off"
           autoCapitalize="off"
@@ -86,48 +133,54 @@ export default function RecipeActivityEditor({
       {/* Regular Activities */}
       <div className="space-y-4">
         <div>
-          <label className="block text-sm font-medium text-textStandard mb-2">
-            Activity Buttons
+          <label className="block text-sm font-medium text-text-primary mb-2">
+            {intl.formatMessage(i18n.activityButtonsLabel)}
           </label>
-          <p className="text-xs text-textSubtle mb-3">
-            Clickable buttons that will appear below the message.
+          <p className="text-xs text-text-secondary mb-3">
+            {intl.formatMessage(i18n.activityButtonsDescription)}
           </p>
         </div>
 
-        <div className="flex flex-wrap gap-3">
-          {nonMessageActivities.map((activity, index) => (
-            <div
-              key={index}
-              className="inline-flex items-center bg-background-default border-2 border-borderSubtle rounded-full px-4 py-2 text-sm text-textStandard"
-              title={activity.length > 100 ? activity : undefined}
-            >
-              <span>{activity.length > 100 ? activity.slice(0, 100) + '...' : activity}</span>
-              <Button
-                onClick={() => handleRemoveActivity(activity)}
-                variant="ghost"
-                size="sm"
-                className="ml-2 text-textStandard hover:text-textSubtle transition-colors p-0 h-auto"
+        {nonMessageActivities.length > 0 && (
+          <div className="flex flex-wrap gap-3">
+            {nonMessageActivities.map((activity, index) => (
+              <div
+                key={index}
+                className="inline-flex items-center bg-background-primary border-2 border-border-primary rounded-full px-4 py-2 text-sm text-text-primary"
+                title={activity.length > 100 ? activity : undefined}
               >
-                ×
-              </Button>
-            </div>
-          ))}
-        </div>
-        <div className="flex gap-3 mt-6">
+                <span>{activity.length > 100 ? activity.slice(0, 100) + '...' : activity}</span>
+                <Button
+                  type="button"
+                  onClick={() => handleRemoveActivity(activity)}
+                  variant="ghost"
+                  size="sm"
+                  className="ml-2 text-text-primary hover:text-text-secondary transition-colors p-0 h-auto"
+                >
+                  ×
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
+        <div className="flex gap-2 mt-3">
           <input
             type="text"
             value={newActivity}
             onChange={(e) => setNewActivity(e.target.value)}
             onKeyPress={(e) => e.key === 'Enter' && handleAddActivity()}
-            className="flex-1 px-4 py-3 border rounded-lg bg-background-default text-textStandard placeholder-textPlaceholder focus:outline-none focus:ring-2 focus:ring-borderProminent"
-            placeholder="Add new activity..."
+            onBlur={onBlur}
+            className="flex-1 px-3 py-2 border border-border-primary rounded-lg bg-background-primary text-text-primary focus:outline-none focus:ring-2 focus:ring-blue-500 text-sm"
+            placeholder={intl.formatMessage(i18n.addNewActivityPlaceholder)}
           />
-          <Button
+          <button
+            type="button"
             onClick={handleAddActivity}
-            className="px-5 py-1.5 text-sm bg-background-defaultInverse text-textProminentInverse rounded-xl hover:bg-bgStandardInverse transition-colors"
+            disabled={!newActivity.trim()}
+            className="px-4 py-2 bg-blue-500 text-white rounded-lg text-sm hover:bg-blue-600 transition-colors disabled:bg-gray-400 disabled:cursor-not-allowed"
           >
-            Add activity
-          </Button>
+            {intl.formatMessage(i18n.addActivity)}
+          </button>
         </div>
       </div>
     </div>

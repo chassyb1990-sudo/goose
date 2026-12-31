@@ -1,71 +1,35 @@
 ---
 sidebar_position: 1
-title: Shareable Recipes
-description: "Share a Goose session setup (including tools, goals, and instructions) as a reusable recipe that others can launch with a single click"
+title: Reusable Recipes
+description: "Package tools, goals, and instructions as a reusable recipe that others can launch with a single click"
 ---
 
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
-import { PanelLeft, Bot } from 'lucide-react';
+import { PanelLeft, ChefHat, SquarePen, Link, Clock, Terminal, Share2 } from 'lucide-react';
+import RecipeFields from '@site/src/components/RecipeFields';
 
-Sometimes you finish a task in Goose and realize, "Hey, this setup could be useful again." Maybe you have curated a great combination of tools, defined a clear goal, and want to preserve that flow. Or maybe you're trying to help someone else replicate what you just did without walking them through it step by step. 
-
-You can turn your current Goose session into a reusable recipe that includes the tools, goals, and setup you're using right now and package it into a new Agent that others (or future you) can launch with a single click.
+Recipes package tools, goals, and instructions into reusable workflows that others (or future you) can launch with a single click.
 
 ## Create Recipe
 
 <Tabs groupId="interface">
-  <TabItem value="ui" label="Goose Desktop" default>
+  <TabItem value="ui" label="goose Desktop" default>
 
-  Create a recipe from the current session or from a template.
-
-  <Tabs>
-    <TabItem value="session" label="Current Session" default>
-      1. While in the session you want to save as a recipe, click the <Bot className="inline" size={16} /> button at the bottom of the app
-      2. Click `Create a recipe from this session`
-      3. A dialog opens with automatically generated instructions and activities:
-         - Provide a **title** and **description** for the recipe
-         - Review the **instructions** and edit them as needed
-         - Provide an optional **initial prompt** to display in the chat box
-         - Add or remove optional **activities** to display as buttons
-      4. When you're finished, you can:
-         - Copy the recipe link to share the recipe with others or [open it from the link](#use-recipe)
-         - Click `Save Recipe` to [save the recipe](/docs/guides/recipes/storing-recipes) locally
-         - Click `Create Schedule` to [schedule the recipe](#schedule-recipe)
-    </TabItem>
-    <TabItem value="new" label="Template">
-      1. Click the <PanelLeft className="inline" size={16} /> button in the top-left to open the sidebar
-      2. Click the `Recipes` button in the sidebar
-      3. Click `Create Recipe`
-      4. A dialog opens with placeholder content:
-         - Provide a **title** and **description** for the recipe
-         - Edit the **instructions** as needed
-         - Provide an optional **initial prompt** to display in the chat box
-         - Add or remove optional **activities** to display as buttons
-         - Provide a **recipe name**
-         - Choose to [save the recipe](/docs/guides/recipes/storing-recipes) with **global** or **directory** availability
-      5. Click `Create Recipe`
-    </TabItem>
-  </Tabs>
-
-   :::warning
-   You cannot create a recipe from an existing recipe session, but you can view or [edit the recipe](#edit-recipe).
-   :::
+  1. Click the <PanelLeft className="inline" size={16} /> button in the top-left to open the sidebar
+  2. Click `Recipes` in the sidebar
+  3. Click `Create Recipe`
+  4. In the dialog that opens, fill in the recipe fields as needed:
+     <RecipeFields />
+  5. When you're finished, you can:
+     - Copy the recipe link to share the recipe with others
+     - Click `Save Recipe` to save the recipe to your Recipe Library
+     - Click `Save & Run Recipe` to save and immediately run the recipe in a new session
 
   </TabItem>
 
-  <TabItem value="cli" label="Goose CLI">
-   Recipe files can be either JSON (.json) or YAML (.yaml) files. While in a [session](/docs/guides/sessions/session-management#start-session), run this command to generate a recipe.yaml file in your current directory:
-
-   ```sh
-   /recipe
-   ```
-
-   If you want to specify a different name, you can provide it as an argument:
-
-   ```sh
-   /recipe my-custom-recipe.yaml
-   ```
+  <TabItem value="cli" label="goose CLI">
+   Create a JSON or YAML file in your editor using the recipe structure below.
 
    <details>
    <summary>recipe file structure</summary>
@@ -97,10 +61,6 @@ You can turn your current Goose session into a reusable recipe that includes the
    </details>
 
     For detailed descriptions and example configurations of all recipe fields, see the [Recipe Reference Guide](/docs/guides/recipes/recipe-reference).
-
-   :::warning
-   You cannot create a recipe from an existing recipe session - the `/recipe` command will not work.
-   :::
 
    :::tip Validate Your Recipe
    You should [validate your recipe](#validate-recipe) to verify that it's complete and properly formatted.
@@ -165,47 +125,29 @@ You can turn your current Goose session into a reusable recipe that includes the
    See the [Recipe Reference Guide](/docs/guides/recipes/recipe-reference) for more information about recipe fields. 
 
    </TabItem> 
-
-
-  <TabItem value="generator" label="Recipe Generator">
-    Use the online [Recipe Generator](https://block.github.io/goose/recipe-generator) tool to create a recipe. First choose your preferred format:
-
-    - **URL Format**: Generates a shareable link that opens a session in the Goose Desktop app
-    - **YAML Format**: Generates YAML content that you can save to file and then run in the Goose CLI app
-
-    Then fill out the recipe form by providing:
-      - A **title** for the recipe
-      - A **description**
-      - A set of **instructions** for the recipe.
-      - An optional initial **prompt**:
-        - In the Desktop app, the prompt displays in the chat box.
-        - In the CLI app, the prompt provides the initial message to run. Note that a prompt is required to run the recipe in headless (non-interactive) mode.
-      - A set of optional **activities** to display in the Desktop app.
-      - YAML format only: Optional **author** contact information and **extensions** the recipe uses.
-
-  </TabItem>
 </Tabs>
 
 ## Edit Recipe
 <Tabs groupId="interface">
-  <TabItem value="ui" label="Goose Desktop" default>
+  <TabItem value="ui" label="goose Desktop" default>
 
-   1. While in the session that's using the recipe, click the <Bot className="inline" size={16} /> button at the bottom of the app 
-   2. Click `View/Edit Recipe` 
-   3. Edit any of the following:
-      - Title
-      - Description
-      - Instructions
-      - Initial prompt
-      - Activities
-  4. When you're finished, you can:
+   1. Click the <PanelLeft className="inline" size={16} /> button in the top-left to open the sidebar
+   2. Click `Recipes` in the sidebar
+   3. Find the recipe you want to edit and click the <SquarePen className="inline" size={16} /> button
+   4. In the dialog that appears, edit any of the following:
+      <RecipeFields />
+   5. When you're finished, you can:
       - Copy the recipe link to share the recipe with others
-      - Click `Save Recipe` to [save the recipe](/docs/guides/recipes/storing-recipes) locally
-      - Click `Create Schedule` to [schedule the recipe](#schedule-recipe)
+      - Click `Save Recipe` to save your changes
+      - Click `Save & Run Recipe` to save and immediately run the recipe in a new session
 
+  :::tip Edit In-Use Recipe
+  You can also access the edit dialog while using a recipe in a session: Just click the <ChefHat className="inline" size={16} /> button at the bottom of the app. The button shows up after you've sent your first message.
+  :::
+   
   </TabItem>
 
-  <TabItem value="cli" label="Goose CLI">
+  <TabItem value="cli" label="goose CLI">
   Once the recipe file is created, you can open it with your preferred text editor and modify the value of any field.
 
 </TabItem> 
@@ -214,7 +156,7 @@ You can turn your current Goose session into a reusable recipe that includes the
 ## Use Recipe
 
 <Tabs groupId="interface">
-  <TabItem value="ui" label="Goose Desktop" default>
+  <TabItem value="ui" label="goose Desktop" default>
 
   1. Open the recipe using a direct link or manual URL entry, or from your Recipe library:
 
@@ -234,6 +176,10 @@ You can turn your current Goose session into a reusable recipe that includes the
          3. Find your recipe in the Recipe Library
          4. Click `Use` next to the recipe you want to open
 
+     **Slash Command:**
+
+         1. Enter a [custom slash command](/docs/guides/context-engineering/slash-commands) in any goose chat session
+
   2. The first time you run a recipe, a warning dialog displays the recipe's title, description, and instructions for you to review. If you trust the recipe content, click `Trust and Execute` to continue. You won't be prompted again for the same recipe unless it changes.
 
   3. If the recipe contains parameters, enter your values in the `Recipe Parameters` dialog and click `Start Recipe`.
@@ -243,11 +189,7 @@ You can turn your current Goose session into a reusable recipe that includes the
      - **Required parameters** are marked with red asterisks (*)
      - **Optional parameters** show default values that can be changed
 
-  4. To run the recipe, click an activity bubble or send the prompt.
-
-  :::info Parameter Creation In Goose CLI Only
-  You can enter parameter values to use in a recipe, but you cannot add parameters to a recipe in Goose Desktop. Parameters can only be defined in recipes created via the CLI.
-  :::
+  4. The recipe automatically submits and goose begins execution. If the recipe includes a [prompt](#core-components), it's sent as the first message. If not, you can click an activity bubble or send a prompt to get started.
 
   :::info Privacy & Isolation
   - Each person gets their own private session
@@ -256,16 +198,16 @@ You can turn your current Goose session into a reusable recipe that includes the
   :::
   </TabItem>
 
-  <TabItem value="cli" label="Goose CLI">
+  <TabItem value="cli" label="goose CLI">
 
-  Using a recipe with the Goose CLI might involve the following tasks:
+  Using a recipe with the goose CLI might involve the following tasks:
   - [Configuring your recipe location](#configure-recipe-location)
   - [Running a recipe](#run-a-recipe)
   - [Scheduling a recipe](#schedule-recipe)
 
    #### Configure Recipe Location
 
-  Recipes can be stored locally on your device or in a GitHub repository. Configure your recipe repository using either the `goose configure` command or [config file](/docs/guides/config-file#global-settings).
+  Recipes can be stored locally on your device or in a GitHub repository. Configure your recipe repository using either the `goose configure` command or [config file](/docs/guides/config-files#global-settings).
 
   :::tip Repository Structure
   - Each recipe should be in its own directory
@@ -292,30 +234,30 @@ You can turn your current Goose session into a reusable recipe that includes the
        │  ○ Toggle Extensions 
        │  ○ Remove Extension 
        // highlight-start
-       │  ● Goose Settings (Set the Goose Mode, Tool Output, Tool Permissions, Experiment, Goose recipe github repo and more)
+       │  ● goose settings (Set the goose mode, Tool Output, Tool Permissions, Experiment, goose recipe github repo and more)
        // highlight-end
        │
        ◇  What would you like to configure?
-       │  Goose Settings 
+       │  goose settings 
        │
        ◆  What setting would you like to configure?
-       │  ○ Goose Mode 
+       │  ○ goose mode 
        │  ○ Tool Permission 
        │  ○ Tool Output 
        │  ○ Toggle Experiment 
        // highlight-start
-       │  ● Goose recipe github repo (Goose will pull recipes from this repo if not found locally.)
+       │  ● goose recipe github repo (goose will pull recipes from this repo if not found locally.)
        // highlight-end
        └  
        ┌  goose-configure 
        │
        ◇  What would you like to configure?
-       │  Goose Settings 
+       │  goose settings 
        │
        ◇  What setting would you like to configure?
-       │  Goose recipe github repo 
+       │  goose recipe github repo 
        │
-       ◆  Enter your Goose Recipe GitHub repo (owner/repo): eg: my_org/goose-recipes
+       ◆  Enter your goose recipe GitHub repo (owner/repo): eg: my_org/goose-recipes
        // highlight-start
        │  squareup/goose-recipes (default)
        // highlight-end
@@ -341,7 +283,7 @@ You can turn your current Goose session into a reusable recipe that includes the
 
        **Basic Usage** - Run once and exit (see [run options](/docs/guides/goose-cli-commands#run-options) and [recipe commands](/docs/guides/goose-cli-commands#recipe) for more):
        ```sh
-       # Using recipe file in current directory or `GOOSE_RECIPE_PATH` directories
+       # Using recipe file in current directory or [`GOOSE_RECIPE_PATH`](/docs/guides/environment-variables#recipe-configuration) directories
        goose run --recipe recipe.yaml
 
        # Using full path
@@ -369,6 +311,8 @@ You can turn your current Goose session into a reusable recipe that includes the
        ```sh
        goose run --recipe recipe.yaml --params language=Python
        ```
+
+       **Slash Command** - Enter a [custom slash command](/docs/guides/context-engineering/slash-commands) in any goose chat session
 
      </TabItem>
 
@@ -415,11 +359,10 @@ You can turn your current Goose session into a reusable recipe that includes the
 
      </TabItem>
    </Tabs>
-  :::info Privacy, Isolation, & Secrets
+  :::info Privacy & Isolation
   - Each person gets their own private session
   - No data is shared between users
   - Your session won't affect the original recipe creator's session
-  - The CLI can prompt users for required [extension secrets](/docs/guides/recipes/recipe-reference#extension-secrets)
   :::
 
    </TabItem>
@@ -428,10 +371,10 @@ You can turn your current Goose session into a reusable recipe that includes the
 ## Validate Recipe
 
 <Tabs groupId="interface">
-  <TabItem value="ui" label="Goose Desktop" default>
+  <TabItem value="ui" label="goose Desktop" default>
     Recipe validation is only available through the CLI.
   </TabItem>
-  <TabItem value="cli" label="Goose CLI">
+  <TabItem value="cli" label="goose CLI">
     Validate your recipe file to ensure it's properly configured. Validation verifies that:
     - All required fields are present
     - Parameters are properly formatted
@@ -455,74 +398,112 @@ You can turn your current Goose session into a reusable recipe that includes the
 </Tabs>
 
 ## Share Recipe
-
-<Tabs groupId="interface">
-  <TabItem value="ui" label="Goose Desktop" default>
-    Share your recipe with Desktop users by copying the recipe link:
-
-    1. Click the <PanelLeft className="inline" size={16} /> button in the top-left to open the sidebar
-    2. Click `Recipes` in the sidebar
-    3. Find your recipe in the Recipe Library
-    4. Click `Preview` next to the recipe you want to share
-    5. Under `Deeplink`, click `Copy` and then share the link with others
-
-    When someone clicks the link, it will open Goose Desktop with your recipe configuration. They can also use your recipe link to [import a recipe](/docs/guides/recipes/storing-recipes#storing-recipes) into their Recipe Library for future use.
-
-  </TabItem>
-  <TabItem value="cli" label="Goose CLI">
-    Share your recipe with CLI users by directly sending them the recipe file or converting it to a shareable [deep link](/docs/guides/goose-cli-commands#recipe) for Desktop users:
-
-    ```sh
-    goose recipe deeplink recipe.yaml
-    ```
-
-  </TabItem>
-</Tabs>
+Share your recipe with goose users using a recipe link or recipe file.
 
 :::info Privacy & Isolation
 Each recipient gets their own private session when using your shared recipe. No data is shared between users, and your original session and recipe remain unaffected.
 :::
 
+### Share via Recipe Link
+You can share a recipe with Desktop users via a recipe link.
+
+<Tabs groupId="interface">
+  <TabItem value="ui" label="goose Desktop" default>
+    Copy the deeplink from your Recipe Library to share with others:
+    1. Click the <PanelLeft className="inline" size={16} /> button in the top-left to open the sidebar
+    2. Click `Recipes` in the sidebar
+    3. Find the recipe you want to share and click the <Link className="inline" size={16} /> button to copy the link
+
+  </TabItem>
+  <TabItem value="cli" label="goose CLI">
+    Generate a deeplink from your recipe file to share with others:
+    ```sh
+    goose recipe deeplink <FILE>
+    ```
+
+    You can also provide parameter values to pre-fill the `Recipe Parameters` dialog:
+    ```sh
+    goose recipe deeplink <FILE> --param key1=value1 --param key2=value2
+    ```
+  </TabItem>
+</Tabs>
+
+When someone clicks the link, it will open goose Desktop with your recipe configuration. They can also use your recipe link to [import a recipe](/docs/guides/recipes/storing-recipes#importing-recipes) for future use.
+
+### Share via Recipe File
+You can share a recipe with Desktop or CLI users by sending the recipe file directly.
+
+<Tabs groupId="interface">
+  <TabItem value="ui" label="goose Desktop" default>
+
+  In goose Desktop, you can export a recipe file or copy its content to share with others.
+
+  1. Click the <PanelLeft className="inline" size={16} /> button in the top-left to open the sidebar
+  2. Click `Recipes` in the sidebar
+  3. Find the recipe you want to share and click the <Share2 className="inline" size={16} /> button
+  4. Choose a sharing method:
+     - To download the recipe as a `.yaml` file: Choose `Export to File`, select a download location, and click `Save`
+     - To copy the recipe's YAML content to your clipboard: Choose `Copy YAML`
+
+  Other Desktop users can [import the recipe](/docs/guides/recipes/storing-recipes#importing-recipes) to their Recipe Library.
+
+  </TabItem>
+  <TabItem value="cli" label="goose CLI">
+
+  Exporting or copying recipe content is only available through the Desktop, but you can copy local recipe files directly.
+
+  CLI users can run a shared recipe file using `goose run --recipe <FILE>` or open it directly in goose Desktop with `goose recipe open <FILE>`. See the [CLI Commands guide](/docs/guides/goose-cli-commands#recipe) for details.
+
+  </TabItem>
+</Tabs>
+
 ## Schedule Recipe
 <Tabs groupId="interface">
-  <TabItem value="ui" label="Goose Desktop" default>
-Automate Goose recipes by running them on a schedule.
+  <TabItem value="ui" label="goose Desktop" default>
+Automate goose recipes by running them on a schedule. When creating a schedule, you'll configure:
+- **Name**: A descriptive name for the schedule
+- **Source**: The recipe to run
+- **Execution mode**: Whether the recipe runs in the background (no window, results saved) or foreground (opens window if goose Desktop is running, otherwise runs in background)
+- **Frequency and time**: When to run the recipe (e.g. every 20 minutes, weekly at 10 AM on Friday). Your selection is converted into a [cron expression](https://en.wikipedia.org/wiki/Cron#Cron_expression) used by goose.
+
+**Schedule from Recipe Library:**
+
+   1. Click the <PanelLeft className="inline" size={16} /> button in the top-left to open the sidebar
+   2. Click `Recipes` in the sidebar
+   3. Find the recipe you want to schedule and click the <Clock className="inline" size={16} /> button
+   4. Click `Create Schedule`
+   5. In the dialog that appears, configure the schedule. For **Source**, your recipe link is already provided.
+   6. Click `Create Schedule`
+
+**Schedule from Scheduler View:**
 
    1. Click the <PanelLeft className="inline" size={16} /> button in the top-left to open the sidebar
    2. Click `Scheduler` 
    3. Click `Create Schedule`
-   3. In the dialog that appears:
-      - Provide a **name** for the schedule
-      - Select the **source** of your recipe. This can be either a `yaml` file or link generated by Goose Desktop.
-      - Select whether you want your recipe to run in the background or foreground **execution mode**. Recipes run in the background don't open a window, but the session results are saved. Recipes run in the foreground will open a window if the Goose Desktop app is running. Otherwise, the recipe runs in the background.
-      - Choose the **frequency** and **time** to run your recipe. Your selected frequency (e.g. every 20 minutes, weekly at 10 AM on Friday) is converted into a [cron expression](https://en.wikipedia.org/wiki/Cron#Cron_expression) used by Goose.
-      - Click `Create Schedule`
+   4. In the dialog that appears, configure the schedule. For **Source**, select a `.yaml` or `.yml` file or provide a [recipe link](#share-recipe).
+   5. Click `Create Schedule`
 
-  Your new scheduled recipe is listed in the `Scheduler` page. Click on the schedule to view details, see when it was last run, and perform actions with the scheduled recipe:
-    - `Run Schedule Now` to trigger the recipe manually
-    - `Edit Schedule` to change the scheduled frequency
-    - `Pause Schedule` to stop the recipe from running automatically. 
+**Manage Scheduled Recipes**
 
-  At the bottom of the `Schedule Details` page you can view the list of sessions created by the scheduled recipe and open or restore each session.
+Your scheduled recipes are listed in the `Scheduler` page.
+Click on a schedule to view details, see when it was last run, and perform actions with the scheduled recipe:
+- `Run Schedule Now` to trigger the recipe manually
+- `Edit Schedule` to change the scheduled frequency
+- `Pause Schedule` to stop the recipe from running automatically
+
+At the bottom of the `Schedule Details` page you can view the list of sessions created by the scheduled recipe and open or restore each session.
 
   </TabItem>
-  <TabItem value="cli" label="Goose CLI">
-  Automate Goose recipes by scheduling them to run with a [cron expression](https://en.wikipedia.org/wiki/Cron#Cron_expression).
+  <TabItem value="cli" label="goose CLI">
+  Automate goose recipes by scheduling them to run with a [cron expression](https://en.wikipedia.org/wiki/Cron#Cron_expression).
 
   ```bash
   # Add a new scheduled recipe which runs every day at 9 AM
-  goose schedule add --id daily-report --cron "0 0 9 * * *" --recipe-source ./recipes/daily-report.yaml
+  goose schedule add --schedule-id daily-report --cron "0 0 9 * * *" --recipe-source ./recipes/daily-report.yaml
   ```
   You can use either a 5, 6, or 7-digit cron expression for full scheduling precision, following the format "seconds minutes hours day-of-month month day-of-week year".
 
   See the [`schedule` command documentation](/docs/guides/goose-cli-commands.md#schedule) for detailed examples and options.
-
-When scheduling Goose recipes with the CLI, you can use Goose's built-in cron scheduler (default), or the [Temporal scheduler](https://docs.temporal.io/evaluate/development-production-features/schedules) (requires the Temporal CLI). Switch from the default legacy scheduler by setting the `GOOSE_SCHEDULER_TYPE` [environment variable](/docs/guides/environment-variables.md#session-management):
-
-  ```bash
-  export GOOSE_SCHEDULER_TYPE=temporal
-  ```
-  Use Temporal scheduling if you want an advanced workflow engine with monitoring features. The scheduling engines do not share schedules, so schedules created with the legacy Goose scheduler cannot be run with the Temporal scheduler, and vice-versa. 
 </TabItem>
 </Tabs>
 
@@ -573,11 +554,11 @@ retry:
    - Recipe execution starts over
 4. Process continues until either success or max retries reached
 
-See the [Recipe Reference Guide](/docs/guides/recipes/recipe-reference#automated-retry-with-success-validation) for complete retry configuration options and examples.
+See the [Recipe Reference Guide](/docs/guides/recipes/recipe-reference#retry) for complete retry configuration options and examples.
 
 ### Structured Output for Automation
 
-Recipes can enforce [structured JSON output](/docs/guides/recipes/recipe-reference#structured-output-with-response), making them ideal for automation workflows that need to parse and process agent responses reliably. Key benefits include:
+Recipes can enforce [structured JSON output](/docs/guides/recipes/recipe-reference#response), making them ideal for automation workflows that need to parse and process agent responses reliably. Key benefits include:
 
 - **Reliable parsing**: Consistent JSON format for scripts, automation, and CI/CD pipelines
 - **Built-in validation**: Ensures output matches your requirements  
@@ -621,9 +602,9 @@ response:
 
 **How it works:**
 1. Recipe runs normally with provided instructions
-2. Goose calls a `final_output` tool with JSON matching your schema
+2. goose calls a `final_output` tool with JSON matching your schema
 3. Output is validated against the JSON schema
-4. If validation fails, Goose receives error details and must correct the output
+4. If validation fails, goose receives error details and must correct the output
 5. Final validated JSON appears as the last line of output for easy extraction
 
 **Example automation usage:**
@@ -636,7 +617,7 @@ echo "Issues Found: $(echo $RESULT | jq -r '.tests_failed')"
 ```
 
 :::info
-Structured output is supported in recipes run in both the Goose CLI and Goose Desktop. However, creating and editing the `json_schema` configuration must be done manually in the recipe file.
+Structured output is supported in recipes run in both the goose CLI and goose Desktop. However, creating and editing the `json_schema` configuration must be done manually in the recipe file.
 :::
 
 ## What's Included
@@ -652,23 +633,14 @@ A recipe captures:
 - Retry logic and success validation configuration (if configured)
 
 
-To protect your privacy and system integrity, Goose excludes:
+To protect your privacy and system integrity, goose excludes:
 
 - Global and local memory  
 - API keys and personal credentials  
-- System-level Goose settings  
+- System-level goose settings  
 
 
 This means others may need to supply their own credentials or memory context if the recipe depends on those elements.
 
-## CLI and Desktop Formats
-
-The Goose CLI supports both CLI and Desktop recipe formats:
-
-- **CLI Format**: Recipe fields are at the root level. This format is used when recipes are created via the CLI `/recipe` command and Recipe Generator YAML option.
-- **Desktop Format**: Recipe fields are nested under a `recipe` key. This format is used when recipes are saved in Goose Desktop.
-
-Both formats work seamlessly with `goose run --recipe <file>` and `goose recipe` CLI commands - you don't need to convert between them. For more details, see [CLI and Desktop Formats](/docs/guides/recipes/recipe-reference#cli-and-desktop-formats).
-
 ## Learn More
-Check out the [Goose Recipes](/docs/guides/recipes) guide for more docs, tools, and resources to help you master Goose recipes.
+Check out the [Recipes](/docs/guides/recipes) guide for more docs, tools, and resources to help you master goose recipes.

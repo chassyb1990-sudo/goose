@@ -1,59 +1,93 @@
 use anyhow::Result;
 use async_trait::async_trait;
-use serde_json::{json, Value};
+use futures::future::BoxFuture;
+use oi_kit_providers::cache_semantics::apply_chat_payload_breakpoints;
+use oi_kit_providers::conversation::token_usage::ProviderUsage;
+use oi_kit_providers::errors::ProviderError;
+use oi_kit_providers::images::ImageFormat;
+use serde_json::Value;
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use super::api_client::{ApiClient, AuthMethod};
-use super::base::{ConfigKey, ModelInfo, Provider, ProviderMetadata, ProviderUsage};
-use super::embedding::EmbeddingCapable;
-use super::errors::ProviderError;
+use super::base::{
+    ConfigKey, MessageStream, ModelInfo, Provider, ProviderDef, ProviderMetadata,
+    DEFAULT_PROVIDER_TIMEOUT_SECS,
+};
+use super::openai_compatible::{
+    handle_response_openai_compat, handle_status, stream_openai_compat,
+};
 use super::retry::ProviderRetry;
-use super::utils::{emit_debug_trace, get_model, handle_response_openai_compat, ImageFormat};
+use super::utils::get_model;
 use crate::conversation::message::Message;
-use crate::impl_provider_default;
-use crate::model::ModelConfig;
+use oi_kit_providers::model::ModelConfig;
+use oi_kit_providers::request_log::{start_log, LoggerHandleExt};
 use rmcp::model::Tool;
 
-pub const LITELLM_DEFAULT_MODEL: &str = "gpt-4o-mini";
+const LITELLM_PROVIDER_NAME: &str = "litellm";
+const LITELLM_DEFAULT_HOST: &str = "http://localhost:4000";
 pub const LITELLM_DOC_URL: &str = "https://docs.litellm.ai/docs/";
+
+const MODEL_INFO_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(5);
+const MODEL_INFO_FAILURE_TTL: Duration = Duration::from_secs(60);
+
+#[derive(Debug)]
+enum CachedModelInfo {
+    Success(Vec<ModelInfo>),
+    Failure(Instant),
+}
 
 #[derive(Debug, serde::Serialize)]
 pub struct LiteLLMProvider {
     #[serde(skip)]
     api_client: ApiClient,
     base_path: String,
-    model: ModelConfig,
+    supports_streaming: bool,
+    #[serde(skip)]
+    name: String,
+    #[serde(skip)]
+    cached_model_info: tokio::sync::Mutex<Option<CachedModelInfo>>,
 }
 
-impl_provider_default!(LiteLLMProvider);
-
 impl LiteLLMProvider {
-    pub fn from_env(model: ModelConfig) -> Result<Self> {
+    pub async fn from_env(
+        tls_config: Option<crate::providers::api_client::TlsConfig>,
+    ) -> Result<Self> {
         let config = crate::config::Config::global();
-        let api_key: String = config
-            .get_secret("LITELLM_API_KEY")
-            .unwrap_or_else(|_| String::new());
+        let secrets = config
+            .get_secrets("LITELLM_API_KEY", &["LITELLM_CUSTOM_HEADERS"])
+            .unwrap_or_default();
+        let api_key = secrets.get("LITELLM_API_KEY").cloned().unwrap_or_default();
         let host: String = config
             .get_param("LITELLM_HOST")
-            .unwrap_or_else(|_| "https://api.litellm.ai".to_string());
+            .unwrap_or_else(|_| LITELLM_DEFAULT_HOST.to_string());
         let base_path: String = config
             .get_param("LITELLM_BASE_PATH")
             .unwrap_or_else(|_| "v1/chat/completions".to_string());
-        let custom_headers: Option<HashMap<String, String>> = config
-            .get_secret("LITELLM_CUSTOM_HEADERS")
-            .or_else(|_| config.get_param("LITELLM_CUSTOM_HEADERS"))
-            .ok()
+        let custom_headers: Option<HashMap<String, String>> = secrets
+            .get("LITELLM_CUSTOM_HEADERS")
+            .cloned()
             .map(parse_custom_headers);
-        let timeout_secs: u64 = config.get_param("LITELLM_TIMEOUT").unwrap_or(600);
+        let timeout_secs: u64 = config
+            .get_param("LITELLM_TIMEOUT")
+            .unwrap_or(DEFAULT_PROVIDER_TIMEOUT_SECS);
+        let supports_streaming: bool = config
+            .get_param("LITELLM_SUPPORTS_STREAMING")
+            .unwrap_or(true);
 
         let auth = if api_key.is_empty() {
-            AuthMethod::Custom(Box::new(NoAuth))
+            AuthMethod::NoAuth
         } else {
             AuthMethod::BearerToken(api_key)
         };
 
-        let mut api_client =
-            ApiClient::with_timeout(host, auth, std::time::Duration::from_secs(timeout_secs))?;
+        let mut api_client = ApiClient::with_timeout_and_tls(
+            host,
+            auth,
+            std::time::Duration::from_secs(timeout_secs),
+            tls_config,
+        )?
+        .with_request_builder(crate::session_context::session_id_request_builder());
 
         if let Some(headers) = custom_headers {
             let mut header_map = reqwest::header::HeaderMap::new();
@@ -68,12 +102,47 @@ impl LiteLLMProvider {
         Ok(Self {
             api_client,
             base_path,
-            model,
+            supports_streaming,
+            name: LITELLM_PROVIDER_NAME.to_string(),
+            cached_model_info: tokio::sync::Mutex::new(None),
         })
     }
 
-    async fn fetch_models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
-        let response = self.api_client.response_get("model/info").await?;
+    async fn get_or_fetch_models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
+        let mut cache = self.cached_model_info.lock().await;
+        match cache.as_ref() {
+            Some(CachedModelInfo::Success(models)) => return Ok(models.clone()),
+            Some(CachedModelInfo::Failure(fetched_at))
+                if fetched_at.elapsed() < MODEL_INFO_FAILURE_TTL =>
+            {
+                return Err(ProviderError::RequestFailed(
+                    "LiteLLM model metadata is unavailable".to_string(),
+                ));
+            }
+            Some(CachedModelInfo::Failure(_)) | None => {}
+        }
+
+        match tokio::time::timeout(MODEL_INFO_DISCOVERY_TIMEOUT, self.fetch_models_from_api()).await
+        {
+            Ok(Ok(models)) => {
+                *cache = Some(CachedModelInfo::Success(models.clone()));
+                Ok(models)
+            }
+            Ok(Err(error)) => {
+                *cache = Some(CachedModelInfo::Failure(Instant::now()));
+                Err(error)
+            }
+            Err(_) => {
+                *cache = Some(CachedModelInfo::Failure(Instant::now()));
+                Err(ProviderError::RequestFailed(
+                    "LiteLLM model metadata discovery timed out".to_string(),
+                ))
+            }
+        }
+    }
+
+    async fn fetch_models_from_api(&self) -> Result<Vec<ModelInfo>, ProviderError> {
+        let response = self.api_client.request("model/info").response_get().await?;
 
         if !response.status().is_success() {
             return Err(ProviderError::RequestFailed(format!(
@@ -98,12 +167,15 @@ impl LiteLLMProvider {
                 }
 
                 let model_info = &model_data["model_info"];
-                let context_length =
-                    model_info["max_input_tokens"].as_u64().unwrap_or(128000) as usize;
+                let context_length = model_info["max_input_tokens"]
+                    .as_u64()
+                    .map(|limit| limit as usize);
                 let supports_cache_control = model_info["supports_prompt_caching"].as_bool();
 
-                let mut model_info_obj = ModelInfo::new(model_name, context_length);
+                let mut model_info_obj =
+                    ModelInfo::new(model_name).with_optional_context_limit(context_length);
                 model_info_obj.supports_cache_control = supports_cache_control;
+                model_info_obj.supports_vision = model_info["supports_vision"].as_bool();
                 models.push(model_info_obj);
             }
         }
@@ -111,220 +183,199 @@ impl LiteLLMProvider {
         Ok(models)
     }
 
-    async fn post(&self, payload: &Value) -> Result<Value, ProviderError> {
-        let response = self
+    async fn post(
+        &self,
+        model_config: &ModelConfig,
+        payload: &Value,
+    ) -> Result<reqwest::Response, ProviderError> {
+        Ok(self
             .api_client
-            .response_post(&self.base_path, payload)
-            .await?;
-        handle_response_openai_compat(response).await
+            .request(&self.base_path)
+            .model_headers(model_config)?
+            .streaming(self.supports_streaming)
+            .response_post(payload)
+            .await?)
+    }
+
+    async fn model_info(&self, model_name: &str) -> Option<ModelInfo> {
+        self.get_or_fetch_models()
+            .await
+            .ok()?
+            .into_iter()
+            .find(|m| m.name == model_name)
+    }
+
+    async fn supports_cache_control(&self, model: &ModelConfig) -> bool {
+        if let Some(model_info) = self.model_info(&model.model_name).await {
+            return model_info.supports_cache_control.unwrap_or(false);
+        }
+
+        model.model_name.to_lowercase().contains("claude")
     }
 }
 
-// No authentication provider for LiteLLM when API key is not provided
-struct NoAuth;
-
-#[async_trait]
-impl super::api_client::AuthProvider for NoAuth {
-    async fn get_auth_header(&self) -> Result<(String, String)> {
-        // Return a dummy header that won't be used
-        Ok(("X-No-Auth".to_string(), "true".to_string()))
-    }
-}
-
-#[async_trait]
-impl Provider for LiteLLMProvider {
+impl oi_kit_providers::base::ProviderDescriptor for LiteLLMProvider {
     fn metadata() -> ProviderMetadata {
         ProviderMetadata::new(
-            "litellm",
+            LITELLM_PROVIDER_NAME,
             "LiteLLM",
             "LiteLLM proxy supporting multiple models with automatic prompt caching",
-            LITELLM_DEFAULT_MODEL,
-            vec![],
             LITELLM_DOC_URL,
             vec![
-                ConfigKey::new("LITELLM_API_KEY", false, true, None),
-                ConfigKey::new("LITELLM_HOST", true, false, Some("http://localhost:4000")),
+                ConfigKey::new("LITELLM_API_KEY", true, true, None, true),
+                ConfigKey::new(
+                    "LITELLM_HOST",
+                    true,
+                    false,
+                    Some(LITELLM_DEFAULT_HOST),
+                    true,
+                ),
                 ConfigKey::new(
                     "LITELLM_BASE_PATH",
                     true,
                     false,
                     Some("v1/chat/completions"),
+                    false,
                 ),
-                ConfigKey::new("LITELLM_CUSTOM_HEADERS", false, true, None),
-                ConfigKey::new("LITELLM_TIMEOUT", false, false, Some("600")),
+                ConfigKey::new("LITELLM_CUSTOM_HEADERS", false, true, None, false),
+                ConfigKey::new("LITELLM_TIMEOUT", false, false, Some("600"), false),
+                ConfigKey::new(
+                    "LITELLM_SUPPORTS_STREAMING",
+                    false,
+                    false,
+                    Some("true"),
+                    false,
+                ),
             ],
         )
+        .with_setup(
+            crate::providers::catalog::ProviderSetupMetadata::new(
+                crate::providers::catalog::ProviderSetupCategory::Model,
+                crate::providers::catalog::ProviderSetupMethod::ConfigFields,
+                crate::providers::catalog::ProviderSetupGroup::Additional,
+            )
+            .with_field(
+                "LITELLM_HOST",
+                "Host URL",
+                Some("https://your-proxy.example.com"),
+                None,
+            )
+            .with_field(
+                "LITELLM_API_KEY",
+                "API Key",
+                Some("Paste your API key"),
+                None,
+            ),
+        )
+    }
+}
+
+impl ProviderDef for LiteLLMProvider {
+    type Provider = Self;
+
+    fn from_env(
+        _extensions: Vec<crate::config::ExtensionConfig>,
+        tls_config: Option<crate::providers::api_client::TlsConfig>,
+    ) -> BoxFuture<'static, Result<Self::Provider>> {
+        Box::pin(Self::from_env(tls_config))
+    }
+}
+
+#[async_trait]
+impl Provider for LiteLLMProvider {
+    fn get_name(&self) -> &str {
+        &self.name
     }
 
-    fn get_model_config(&self) -> ModelConfig {
-        self.model.clone()
+    async fn get_context_limit(&self, model: &str, override_limit: Option<usize>) -> usize {
+        oi_kit_providers::context_limit::ContextLimitResolver::new(&self.name)
+            .resolve(model, override_limit, || async {
+                Ok(self
+                    .get_or_fetch_models()
+                    .await?
+                    .iter()
+                    .find(|info| info.name == model)
+                    .and_then(|info| info.context_limit))
+            })
+            .await
     }
 
-    #[tracing::instrument(skip_all, name = "provider_complete")]
-    async fn complete_with_model(
+    async fn stream(
         &self,
         model_config: &ModelConfig,
         system: &str,
         messages: &[Message],
         tools: &[Tool],
-    ) -> Result<(Message, ProviderUsage), ProviderError> {
-        let mut payload = super::formats::openai::create_request(
-            model_config,
+    ) -> Result<MessageStream, ProviderError> {
+        let mut effective_model_config = model_config.clone();
+        if effective_model_config.supports_vision.is_none() {
+            effective_model_config.supports_vision = self
+                .model_info(&model_config.model_name)
+                .await
+                .and_then(|info| info.supports_vision);
+        }
+
+        let mut payload = oi_kit_providers::formats::openai::create_request(
+            &effective_model_config,
             system,
             messages,
             tools,
             &ImageFormat::OpenAi,
+            self.supports_streaming,
         )?;
 
-        if self.supports_cache_control() {
-            payload = update_request_for_cache_control(&payload);
+        if !model_config.prompt_cache_disabled() && self.supports_cache_control(model_config).await
+        {
+            apply_chat_payload_breakpoints(&mut payload);
+        }
+
+        let mut log = start_log(model_config, &payload)?;
+
+        if self.supports_streaming {
+            let response = self
+                .with_retry(|| async {
+                    let payload_clone = payload.clone();
+                    let response = self.post(model_config, &payload_clone).await?;
+                    handle_status(response).await
+                })
+                .await
+                .inspect_err(|error| {
+                    let _ = log.error(error);
+                })?;
+
+            return stream_openai_compat(response, log);
         }
 
         let response = self
             .with_retry(|| async {
                 let payload_clone = payload.clone();
-                self.post(&payload_clone).await
+                let response = self.post(model_config, &payload_clone).await?;
+                handle_response_openai_compat(response).await
             })
-            .await?;
+            .await
+            .inspect_err(|error| {
+                let _ = log.error(error);
+            })?;
 
-        let message = super::formats::openai::response_to_message(&response)?;
-        let usage = super::formats::openai::get_usage(&response);
+        let message = oi_kit_providers::formats::openai::response_to_message(&response)?;
+        let usage = oi_kit_providers::formats::openai::get_usage(&response);
         let response_model = get_model(&response);
-        emit_debug_trace(model_config, &payload, &response, &usage);
-        Ok((message, ProviderUsage::new(response_model, usage)))
+        log.write(&response, Some(&usage))?;
+        let provider_usage = ProviderUsage::new(response_model, usage);
+        Ok(super::base::stream_from_single_message(
+            message,
+            provider_usage,
+        ))
     }
 
-    fn supports_embeddings(&self) -> bool {
+    fn skip_canonical_filtering(&self) -> bool {
         true
     }
 
-    fn supports_cache_control(&self) -> bool {
-        if let Ok(models) = tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current().block_on(self.fetch_models())
-        }) {
-            if let Some(model_info) = models.iter().find(|m| m.name == self.model.model_name) {
-                return model_info.supports_cache_control.unwrap_or(false);
-            }
-        }
-
-        self.model.model_name.to_lowercase().contains("claude")
+    async fn fetch_supported_models(&self) -> Result<Vec<String>, ProviderError> {
+        let models = self.get_or_fetch_models().await?;
+        Ok(models.iter().map(|m| m.name.clone()).collect())
     }
-
-    async fn fetch_supported_models(&self) -> Result<Option<Vec<String>>, ProviderError> {
-        match self.fetch_models().await {
-            Ok(models) => {
-                let model_names: Vec<String> = models.into_iter().map(|m| m.name).collect();
-                Ok(Some(model_names))
-            }
-            Err(e) => {
-                tracing::warn!("Failed to fetch models from LiteLLM: {}", e);
-                Ok(None)
-            }
-        }
-    }
-}
-
-#[async_trait]
-impl EmbeddingCapable for LiteLLMProvider {
-    async fn create_embeddings(&self, texts: Vec<String>) -> Result<Vec<Vec<f32>>, anyhow::Error> {
-        let embedding_model = std::env::var("GOOSE_EMBEDDING_MODEL")
-            .unwrap_or_else(|_| "text-embedding-3-small".to_string());
-
-        let payload = json!({
-            "input": texts,
-            "model": embedding_model,
-            "encoding_format": "float"
-        });
-
-        let response = self
-            .api_client
-            .response_post("v1/embeddings", &payload)
-            .await?;
-        let response_text = response.text().await?;
-        let response_json: Value = serde_json::from_str(&response_text)?;
-
-        let data = response_json["data"]
-            .as_array()
-            .ok_or_else(|| anyhow::anyhow!("Missing data field"))?;
-
-        let mut embeddings = Vec::new();
-        for item in data {
-            let embedding: Vec<f32> = item["embedding"]
-                .as_array()
-                .ok_or_else(|| anyhow::anyhow!("Missing embedding field"))?
-                .iter()
-                .map(|v| v.as_f64().unwrap_or(0.0) as f32)
-                .collect();
-            embeddings.push(embedding);
-        }
-
-        Ok(embeddings)
-    }
-}
-
-/// Updates the request payload to include cache control headers for automatic prompt caching
-/// Adds ephemeral cache control to the last 2 user messages, system message, and last tool
-pub fn update_request_for_cache_control(original_payload: &Value) -> Value {
-    let mut payload = original_payload.clone();
-
-    if let Some(messages_spec) = payload
-        .as_object_mut()
-        .and_then(|obj| obj.get_mut("messages"))
-        .and_then(|messages| messages.as_array_mut())
-    {
-        let mut user_count = 0;
-        for message in messages_spec.iter_mut().rev() {
-            if message.get("role") == Some(&json!("user")) {
-                if let Some(content) = message.get_mut("content") {
-                    if let Some(content_str) = content.as_str() {
-                        *content = json!([{
-                            "type": "text",
-                            "text": content_str,
-                            "cache_control": { "type": "ephemeral" }
-                        }]);
-                    }
-                }
-                user_count += 1;
-                if user_count >= 2 {
-                    break;
-                }
-            }
-        }
-
-        if let Some(system_message) = messages_spec
-            .iter_mut()
-            .find(|msg| msg.get("role") == Some(&json!("system")))
-        {
-            if let Some(content) = system_message.get_mut("content") {
-                if let Some(content_str) = content.as_str() {
-                    *system_message = json!({
-                        "role": "system",
-                        "content": [{
-                            "type": "text",
-                            "text": content_str,
-                            "cache_control": { "type": "ephemeral" }
-                        }]
-                    });
-                }
-            }
-        }
-    }
-
-    if let Some(tools_spec) = payload
-        .as_object_mut()
-        .and_then(|obj| obj.get_mut("tools"))
-        .and_then(|tools| tools.as_array_mut())
-    {
-        if let Some(last_tool) = tools_spec.last_mut() {
-            if let Some(function) = last_tool.get_mut("function") {
-                function
-                    .as_object_mut()
-                    .unwrap()
-                    .insert("cache_control".to_string(), json!({ "type": "ephemeral" }));
-            }
-        }
-    }
-    payload
 }
 
 fn parse_custom_headers(headers_str: String) -> HashMap<String, String> {
@@ -335,4 +386,373 @@ fn parse_custom_headers(headers_str: String) -> HashMap<String, String> {
         }
     }
     headers
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures::StreamExt;
+    use oi_kit_providers::request_log::{install_logger, RequestLogHandle, RequestLogger};
+    use serde_json::json;
+    use std::sync::{Mutex, Once};
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    static CAPTURED_REQUEST_LOGS: Mutex<Vec<Vec<String>>> = Mutex::new(Vec::new());
+    static INSTALL_REQUEST_LOGGER: Once = Once::new();
+
+    struct CapturingRequestLogger;
+    struct CapturingRequestLogHandle(usize);
+
+    impl RequestLogger for CapturingRequestLogger {
+        fn start(
+            &self,
+        ) -> std::result::Result<Box<dyn RequestLogHandle>, Box<dyn std::error::Error + Send + Sync>>
+        {
+            let mut requests = CAPTURED_REQUEST_LOGS.lock().unwrap();
+            requests.push(Vec::new());
+            Ok(Box::new(CapturingRequestLogHandle(requests.len() - 1)))
+        }
+    }
+
+    impl RequestLogHandle for CapturingRequestLogHandle {
+        fn write(
+            &mut self,
+            line: &str,
+        ) -> std::result::Result<(), Box<dyn std::error::Error + Send + Sync>> {
+            CAPTURED_REQUEST_LOGS.lock().unwrap()[self.0].push(line.to_string());
+            Ok(())
+        }
+    }
+
+    fn install_capturing_request_logger() {
+        INSTALL_REQUEST_LOGGER.call_once(|| {
+            install_logger(CapturingRequestLogger)
+                .expect("test request logger should install once");
+        });
+    }
+
+    fn captured_request_log(model: &str) -> Vec<Value> {
+        CAPTURED_REQUEST_LOGS
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|request| {
+                request
+                    .first()
+                    .is_some_and(|line| line.contains(&format!(r#""model_name":"{model}""#)))
+            })
+            .unwrap_or_else(|| panic!("request log for {model} should exist"))
+            .iter()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    async fn single_chat_request_body(server: &MockServer) -> Value {
+        let requests = server.received_requests().await.unwrap();
+        let chat_requests: Vec<_> = requests
+            .iter()
+            .filter(|request| request.url.path() == "/v1/chat/completions")
+            .collect();
+        assert_eq!(chat_requests.len(), 1);
+        serde_json::from_slice(&chat_requests[0].body).unwrap()
+    }
+
+    #[tokio::test]
+    async fn streaming_request_consumes_sse_and_reports_usage() {
+        install_capturing_request_logger();
+        let server = MockServer::start().await;
+        let sse_body = concat!(
+            r#"data: {"id":"chatcmpl-litellm","object":"chat.completion.chunk","created":0,"model":"test-model","choices":[{"index":0,"delta":{"role":"assistant","content":"hello"},"finish_reason":null}]}"#,
+            "\n\n",
+            r#"data: {"id":"chatcmpl-litellm","object":"chat.completion.chunk","created":0,"model":"test-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#,
+            "\n\n",
+            r#"data: {"id":"chatcmpl-litellm","object":"chat.completion.chunk","created":0,"model":"test-model","choices":[],"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}}"#,
+            "\n\n",
+            "data: [DONE]",
+        );
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(sse_body, "text/event-stream"))
+            .mount(&server)
+            .await;
+
+        let provider = LiteLLMProvider {
+            api_client: ApiClient::new_with_tls(server.uri(), AuthMethod::NoAuth, None).unwrap(),
+            base_path: "v1/chat/completions".to_string(),
+            supports_streaming: true,
+            name: LITELLM_PROVIDER_NAME.to_string(),
+            cached_model_info: tokio::sync::Mutex::new(None),
+        };
+        let model = ModelConfig::new("litellm-streaming-log-test").with_prompt_cache_disabled();
+
+        let mut stream = provider
+            .stream(&model, "", &[], &[])
+            .await
+            .expect("LiteLLM streaming request should consume SSE");
+        let mut text = String::new();
+        let mut usage = None;
+        while let Some(item) = stream.next().await {
+            let (message, item_usage) = item.expect("SSE item should parse");
+            if let Some(message) = message {
+                for content in message.content {
+                    text.push_str(&content.to_string());
+                }
+            }
+            if item_usage.is_some() {
+                usage = item_usage;
+            }
+        }
+
+        assert_eq!(text, "hello");
+        let usage = usage.expect("SSE usage chunk should be reported");
+        assert_eq!(usage.model, "test-model");
+        assert_eq!(usage.usage.input_tokens, Some(3));
+        assert_eq!(usage.usage.output_tokens, Some(1));
+        assert_eq!(usage.usage.total_tokens, Some(4));
+
+        let body = single_chat_request_body(&server).await;
+        assert_eq!(body["stream"], json!(true));
+        assert_eq!(body["stream_options"], json!({"include_usage": true}));
+
+        let log = captured_request_log("litellm-streaming-log-test");
+        assert_eq!(log[0]["input"]["stream"], json!(true));
+        assert!(log.iter().skip(1).any(|entry| !entry["data"].is_null()));
+        assert!(log
+            .iter()
+            .skip(1)
+            .any(|entry| entry["usage"]["total_tokens"] == json!(4)));
+    }
+
+    #[tokio::test]
+    async fn non_streaming_request_preserves_json_response_path() {
+        install_capturing_request_logger();
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "chatcmpl-litellm-json",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "test-model",
+                "choices": [{
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "hello from JSON"},
+                    "finish_reason": "stop"
+                }],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8}
+            })))
+            .mount(&server)
+            .await;
+
+        let provider = LiteLLMProvider {
+            api_client: ApiClient::new_with_tls(server.uri(), AuthMethod::NoAuth, None).unwrap(),
+            base_path: "v1/chat/completions".to_string(),
+            supports_streaming: false,
+            name: LITELLM_PROVIDER_NAME.to_string(),
+            cached_model_info: tokio::sync::Mutex::new(None),
+        };
+        let model = ModelConfig::new("litellm-json-log-test").with_prompt_cache_disabled();
+
+        let mut stream = provider
+            .stream(&model, "", &[], &[])
+            .await
+            .expect("LiteLLM JSON response should remain supported");
+        let (message, usage) = stream
+            .next()
+            .await
+            .expect("JSON response should yield one item")
+            .expect("JSON response item should parse");
+
+        let text = message
+            .expect("JSON response should contain a message")
+            .content
+            .into_iter()
+            .map(|content| content.to_string())
+            .collect::<String>();
+        assert_eq!(text, "hello from JSON");
+        let usage = usage.expect("JSON response usage should be reported");
+        assert_eq!(usage.model, "test-model");
+        assert_eq!(usage.usage.input_tokens, Some(5));
+        assert_eq!(usage.usage.output_tokens, Some(3));
+        assert_eq!(usage.usage.total_tokens, Some(8));
+        assert!(stream.next().await.is_none());
+
+        let body = single_chat_request_body(&server).await;
+        assert!(body.get("stream").is_none());
+        assert!(body.get("stream_options").is_none());
+
+        let log = captured_request_log("litellm-json-log-test");
+        assert!(log[0]["input"].get("stream").is_none());
+        assert!(log.iter().skip(1).any(|entry| !entry["data"].is_null()));
+        assert!(log
+            .iter()
+            .skip(1)
+            .any(|entry| entry["usage"]["total_tokens"] == json!(8)));
+    }
+
+    #[test]
+    fn streaming_config_defaults_to_true() {
+        let metadata = <LiteLLMProvider as oi_kit_providers::base::ProviderDescriptor>::metadata();
+        let key = metadata
+            .config_keys
+            .iter()
+            .find(|key| key.name == "LITELLM_SUPPORTS_STREAMING")
+            .expect("streaming config key should be exposed");
+
+        assert_eq!(key.default.as_deref(), Some("true"));
+        assert!(!key.required);
+        assert!(!key.secret);
+    }
+
+    #[tokio::test]
+    async fn context_limit_negative_caches_failed_model_info() {
+        let provider = LiteLLMProvider {
+            api_client: ApiClient::new_with_tls(
+                "http://127.0.0.1:1".to_string(),
+                AuthMethod::NoAuth,
+                None,
+            )
+            .unwrap(),
+            base_path: "v1/chat/completions".to_string(),
+            supports_streaming: true,
+            name: LITELLM_PROVIDER_NAME.to_string(),
+            cached_model_info: tokio::sync::Mutex::new(None),
+        };
+
+        assert_eq!(
+            provider.get_context_limit("unknown-model", None).await,
+            oi_kit_providers::model::DEFAULT_CONTEXT_LIMIT
+        );
+        assert!(matches!(
+            provider.cached_model_info.lock().await.as_ref(),
+            Some(CachedModelInfo::Failure(_))
+        ));
+        assert_eq!(
+            provider.get_context_limit("unknown-model", None).await,
+            oi_kit_providers::model::DEFAULT_CONTEXT_LIMIT
+        );
+    }
+
+    #[tokio::test]
+    async fn expired_failure_allows_model_info_retry() {
+        let provider = LiteLLMProvider {
+            api_client: ApiClient::new_with_tls(
+                "http://127.0.0.1:1".to_string(),
+                AuthMethod::NoAuth,
+                None,
+            )
+            .unwrap(),
+            base_path: "v1/chat/completions".to_string(),
+            supports_streaming: true,
+            name: LITELLM_PROVIDER_NAME.to_string(),
+            cached_model_info: tokio::sync::Mutex::new(Some(CachedModelInfo::Failure(
+                Instant::now() - MODEL_INFO_FAILURE_TTL,
+            ))),
+        };
+
+        assert!(provider.get_or_fetch_models().await.is_err());
+        assert!(matches!(
+            provider.cached_model_info.lock().await.as_ref(),
+            Some(CachedModelInfo::Failure(fetched_at))
+                if fetched_at.elapsed() < MODEL_INFO_FAILURE_TTL
+        ));
+    }
+
+    #[tokio::test]
+    async fn context_limit_uses_cached_model_info() {
+        let cached_model_info =
+            tokio::sync::Mutex::new(Some(CachedModelInfo::Success(vec![ModelInfo::new(
+                "cached-model",
+            )
+            .with_context_limit(32_000)])));
+        let provider = LiteLLMProvider {
+            api_client: ApiClient::new_with_tls(
+                "http://127.0.0.1:1".to_string(),
+                AuthMethod::NoAuth,
+                None,
+            )
+            .unwrap(),
+            base_path: "v1/chat/completions".to_string(),
+            supports_streaming: true,
+            name: LITELLM_PROVIDER_NAME.to_string(),
+            cached_model_info,
+        };
+
+        assert_eq!(
+            provider.get_context_limit("cached-model", None).await,
+            32_000
+        );
+    }
+
+    #[tokio::test]
+    async fn stream_uses_model_info_vision_support_when_config_is_unset() {
+        for (model_info_vision, config_vision, expect_image) in [
+            (json!(true), None, true),
+            (json!(false), None, false),
+            (Value::Null, None, false),
+            (json!(true), Some(false), false),
+            (json!(false), Some(true), true),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/model/info"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "data": [{
+                        "model_name": "team-vision",
+                        "model_info": {"supports_vision": model_info_vision}
+                    }]
+                })))
+                .mount(&server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/v1/chat/completions"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                    "id": "chatcmpl-litellm-vision",
+                    "object": "chat.completion",
+                    "created": 0,
+                    "model": "team-vision",
+                    "choices": [{
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "a cat"},
+                        "finish_reason": "stop"
+                    }]
+                })))
+                .mount(&server)
+                .await;
+
+            let provider = LiteLLMProvider {
+                api_client: ApiClient::new_with_tls(server.uri(), AuthMethod::NoAuth, None)
+                    .unwrap(),
+                base_path: "v1/chat/completions".to_string(),
+                supports_streaming: false,
+                name: LITELLM_PROVIDER_NAME.to_string(),
+                cached_model_info: tokio::sync::Mutex::new(None),
+            };
+            let mut model = ModelConfig::new("team-vision").with_prompt_cache_disabled();
+            model.supports_vision = config_vision;
+            let message = Message::user()
+                .with_text("What is in this image?")
+                .with_image("aW1hZ2VkYXRh", "image/png");
+
+            let _stream = provider
+                .stream(&model, "system", &[message], &[])
+                .await
+                .unwrap();
+
+            let body = single_chat_request_body(&server).await;
+            let content = &body["messages"][1]["content"];
+            if expect_image {
+                assert_eq!(
+                    content[1]["image_url"]["url"],
+                    "data:image/png;base64,aW1hZ2VkYXRh"
+                );
+            } else {
+                assert!(content
+                    .as_str()
+                    .unwrap()
+                    .contains("[image omitted: model does not support vision]"));
+            }
+        }
+    }
 }

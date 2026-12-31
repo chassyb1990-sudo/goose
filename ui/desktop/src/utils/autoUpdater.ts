@@ -4,17 +4,26 @@ import {
   ipcMain,
   nativeImage,
   Tray,
-  shell,
   app,
-  dialog,
   Menu,
   MenuItemConstructorOptions,
+  Notification,
 } from 'electron';
 import * as path from 'path';
 import * as fs from 'fs/promises';
 import log from './logger';
-import { githubUpdater } from './githubUpdater';
+import { githubUpdater, isInstallerManaged, takeInstallFailure } from './githubUpdater';
 import { loadRecentDirs } from './recentDirs';
+import { errorMessage } from './conversionUtils';
+import { UPDATES_ENABLED } from '../updates';
+import {
+  trackUpdateCheckStarted,
+  trackUpdateCheckCompleted,
+  trackUpdateDownloadStarted,
+  trackUpdateDownloadProgress,
+  trackUpdateDownloadCompleted,
+  trackUpdateInstallInitiated,
+} from './analytics';
 
 let updateAvailable = false;
 let trayRef: Tray | null = null;
@@ -23,19 +32,57 @@ let githubUpdateInfo: {
   latestVersion?: string;
   downloadUrl?: string;
   releaseUrl?: string;
-  downloadPath?: string;
-  extractedPath?: string;
+  downloaded?: DownloadedGithubUpdate;
 } = {};
+
+interface DownloadedGithubUpdate {
+  version: string;
+  downloadPath: string;
+}
+
+let githubInstall: Promise<void> | null = null;
+
+// Electron can stop delivering click events once the notification is garbage collected.
+let githubRestartNotification: Notification | null = null;
+
+class UpdateNeedsPermissionError extends Error {}
 
 // Store update state
 let lastUpdateState: { updateAvailable: boolean; latestVersion?: string } | null = null;
 
+// Track last reported progress to prevent backward jumps
+let lastReportedProgress = 0;
+
 // Track if IPC handlers have been registered
 let ipcUpdateHandlersRegistered = false;
 
+let autoDownloadDisabled = false;
+
+export function setAutoDownloadDisabled(disabled: boolean) {
+  autoDownloadDisabled = disabled;
+  autoUpdater.autoDownload = !disabled;
+  log.info(`Auto-download ${disabled ? 'disabled' : 'enabled'}`);
+}
+
+export function getAutoDownloadDisabled(): boolean {
+  return autoDownloadDisabled;
+}
+
+// A copy set up by the Windows installer updates by running the next installer, so it never
+// uses the GitHub fallback: the fallback's directory swap would delete the uninstaller.
+function canUseGithubFallback(error: Error): boolean {
+  return (
+    !isInstallerManaged(app.getPath('exe')) &&
+    (error.message.includes('HttpError: 404') ||
+      error.message.includes('ERR_CONNECTION_REFUSED') ||
+      error.message.includes('ENOTFOUND') ||
+      error.message.includes('No published versions'))
+  );
+}
+
 // Register IPC handlers (only once)
 export function registerUpdateIpcHandlers() {
-  if (ipcUpdateHandlersRegistered) {
+  if (!UPDATES_ENABLED || ipcUpdateHandlersRegistered) {
     return;
   }
 
@@ -44,16 +91,27 @@ export function registerUpdateIpcHandlers() {
 
   // IPC handlers for renderer process
   ipcMain.handle('check-for-updates', async () => {
-    try {
-      log.info('Manual check for updates requested');
+    const currentVersion = autoUpdater.currentVersion?.version || app.getVersion();
+    const checkStartTime = Date.now();
 
-      // Reset fallback flag
+    try {
+      log.info('=== MANUAL UPDATE CHECK INITIATED ===');
+      log.info(`Manual check for updates requested at ${new Date().toISOString()}`);
+      log.info(`Current version: ${currentVersion}`);
+      trackUpdateCheckStarted('manual', currentVersion);
+
+      // Reset state for new update check
       isUsingGitHubFallback = false;
       githubUpdateInfo = {};
+      lastReportedProgress = 0; // Reset progress tracking
 
       // Ensure auto-updater is properly initialized
       if (!autoUpdater.currentVersion) {
         log.error('Auto-updater currentVersion is null/undefined');
+        trackUpdateCheckCompleted('error', currentVersion, {
+          usingFallback: false,
+          errorType: 'auto_updater_not_initialized',
+        });
         throw new Error('Auto-updater not initialized. Please restart the application.');
       }
 
@@ -63,6 +121,8 @@ export function registerUpdateIpcHandlers() {
       log.info(`Feed URL: ${autoUpdater.getFeedURL()}`);
 
       const result = await autoUpdater.checkForUpdates();
+      const duration = Date.now() - checkStartTime;
+      log.info(`=== MANUAL UPDATE CHECK COMPLETED in ${duration}ms ===`);
       log.info('Auto-updater checkForUpdates result:', result);
 
       return {
@@ -70,9 +130,11 @@ export function registerUpdateIpcHandlers() {
         error: null,
       };
     } catch (error) {
+      const duration = Date.now() - checkStartTime;
+      log.error(`=== MANUAL UPDATE CHECK FAILED after ${duration}ms ===`);
       log.error('Error checking for updates:', error);
       log.error('Manual check error details:', {
-        message: error instanceof Error ? error.message : 'Unknown error',
+        message: errorMessage(error, 'Unknown error'),
         stack: error instanceof Error ? error.stack : 'No stack',
         name: error instanceof Error ? error.name : 'Unknown',
         code:
@@ -83,13 +145,7 @@ export function registerUpdateIpcHandlers() {
       });
 
       // If electron-updater fails, try GitHub API fallback
-      if (
-        error instanceof Error &&
-        (error.message.includes('HttpError: 404') ||
-          error.message.includes('ERR_CONNECTION_REFUSED') ||
-          error.message.includes('ENOTFOUND') ||
-          error.message.includes('No published versions'))
-      ) {
+      if (error instanceof Error && canUseGithubFallback(error)) {
         log.info('Using GitHub API fallback in check-for-updates...');
         log.info('Manual fallback triggered by error:', error.message);
         isUsingGitHubFallback = true;
@@ -98,6 +154,10 @@ export function registerUpdateIpcHandlers() {
           const result = await githubUpdater.checkForUpdates();
 
           if (result.error) {
+            trackUpdateCheckCompleted('error', currentVersion, {
+              usingFallback: true,
+              errorType: result.error,
+            });
             return {
               updateInfo: null,
               error: result.error,
@@ -112,11 +172,28 @@ export function registerUpdateIpcHandlers() {
               releaseUrl: result.releaseUrl,
             };
 
+            trackUpdateCheckCompleted('available', currentVersion, {
+              latestVersion: result.latestVersion,
+              usingFallback: true,
+            });
+
             updateAvailable = true;
             lastUpdateState = { updateAvailable: true, latestVersion: result.latestVersion };
             updateTrayIcon(true);
             sendStatusToWindow('update-available', { version: result.latestVersion });
+
+            if (!autoDownloadDisabled) {
+              log.info('Auto-downloading update via GitHub fallback...');
+              await downloadGithubUpdate(result.downloadUrl!, result.latestVersion!);
+            } else {
+              log.info('Auto-download disabled — skipping GitHub fallback download');
+            }
           } else {
+            trackUpdateCheckCompleted('not_available', currentVersion, {
+              latestVersion: result.latestVersion,
+              usingFallback: true,
+            });
+
             updateAvailable = false;
             lastUpdateState = { updateAvailable: false };
             updateTrayIcon(false);
@@ -131,6 +208,10 @@ export function registerUpdateIpcHandlers() {
           };
         } catch (fallbackError) {
           log.error('GitHub fallback also failed:', fallbackError);
+          trackUpdateCheckCompleted('error', currentVersion, {
+            usingFallback: true,
+            errorType: 'github_fallback_failed',
+          });
           return {
             updateInfo: null,
             error: 'Unable to check for updates. Please check your internet connection.',
@@ -138,9 +219,14 @@ export function registerUpdateIpcHandlers() {
         }
       }
 
+      trackUpdateCheckCompleted('error', currentVersion, {
+        usingFallback: false,
+        errorType: errorMessage(error, 'unknown'),
+      });
+
       return {
         updateInfo: null,
-        error: error instanceof Error ? error.message : 'Unknown error',
+        error: errorMessage(error, 'Unknown error'),
       };
     }
   });
@@ -148,85 +234,53 @@ export function registerUpdateIpcHandlers() {
   ipcMain.handle('download-update', async () => {
     try {
       if (isUsingGitHubFallback && githubUpdateInfo.downloadUrl && githubUpdateInfo.latestVersion) {
-        log.info('Using GitHub fallback for download...');
-
-        const result = await githubUpdater.downloadUpdate(
+        return await downloadGithubUpdate(
           githubUpdateInfo.downloadUrl,
-          githubUpdateInfo.latestVersion,
-          (percent) => {
-            sendStatusToWindow('download-progress', { percent });
-          }
+          githubUpdateInfo.latestVersion
         );
-
-        if (result.success && result.downloadPath) {
-          githubUpdateInfo.downloadPath = result.downloadPath;
-          githubUpdateInfo.extractedPath = result.extractedPath;
-          sendStatusToWindow('update-downloaded', { version: githubUpdateInfo.latestVersion });
-          return { success: true, error: null };
-        } else {
-          throw new Error(result.error || 'Download failed');
-        }
       } else {
         // Use electron-updater
+        const version = lastUpdateState?.latestVersion || 'unknown';
+        trackUpdateDownloadStarted(version, 'electron-updater');
         await autoUpdater.downloadUpdate();
         return { success: true, error: null };
       }
     } catch (error) {
       log.error('Error downloading update:', error);
+      const version = githubUpdateInfo.latestVersion || lastUpdateState?.latestVersion || 'unknown';
+      const method = isUsingGitHubFallback ? 'github-fallback' : 'electron-updater';
+      trackUpdateDownloadCompleted(false, version, method, errorMessage(error, 'unknown'));
       return {
         success: false,
-        error: error instanceof Error ? error.message : 'Unknown error',
+        error: errorMessage(error, 'Unknown error'),
       };
     }
   });
 
   ipcMain.handle('install-update', async () => {
-    if (isUsingGitHubFallback) {
-      // For GitHub fallback, we need to handle the installation differently
-      log.info('Installing update from GitHub fallback...');
-
-      try {
-        // Use the stored extracted path if available, otherwise download path
-        const updatePath = githubUpdateInfo.extractedPath || githubUpdateInfo.downloadPath;
-
-        if (!updatePath) {
+    try {
+      if (isUsingGitHubFallback) {
+        const { downloaded } = githubUpdateInfo;
+        if (!downloaded) {
           throw new Error('Update file path not found. Please download the update first.');
         }
-
-        // Check if the update path exists
-        try {
-          await fs.access(updatePath);
-        } catch {
-          throw new Error('Update file not found. Please download the update first.');
-        }
-
-        // Show dialog to inform user about manual installation
-        const dialogResult = (await dialog.showMessageBox({
-          type: 'info',
-          title: 'Update Downloaded',
-          message: 'The update has been downloaded to your Downloads folder.',
-          detail: `Please extract the zip file and move the Goose app to your Applications folder to complete the update.`,
-          buttons: ['Open Downloads', 'Cancel'],
-          defaultId: 0,
-          cancelId: 1,
-        })) as unknown as { response: number };
-
-        if (dialogResult.response === 0) {
-          // Open the extracted folder or show the zip file
-          shell.showItemInFolder(updatePath);
-
-          // Optionally quit the app so user can replace it
-          setTimeout(() => {
-            app.quit();
-          }, 1000);
-        }
-      } catch (error) {
-        log.error('Error installing GitHub update:', error);
-        throw error;
+        await installGithubUpdate(downloaded);
+      } else {
+        // Use electron-updater's built-in install
+        trackUpdateInstallInitiated(
+          lastUpdateState?.latestVersion || 'unknown',
+          'electron-updater',
+          'quit_and_install'
+        );
+        autoUpdater.quitAndInstall(false, true);
       }
-    } else {
-      // Use electron-updater's built-in install
-      autoUpdater.quitAndInstall(false, true);
+      return { success: true, error: null };
+    } catch (error) {
+      log.error('Error installing update:', error);
+      return {
+        success: false,
+        error: errorMessage(error, 'Unknown error'),
+      };
     }
   });
 
@@ -237,29 +291,44 @@ export function registerUpdateIpcHandlers() {
   ipcMain.handle('get-update-state', () => {
     return lastUpdateState;
   });
+
+  ipcMain.handle('is-using-github-fallback', () => {
+    return isUsingGitHubFallback;
+  });
+
+  ipcMain.handle('get-auto-download-disabled', () => {
+    return autoDownloadDisabled;
+  });
 }
 
 // Configure auto-updater
-export function setupAutoUpdater(tray?: Tray) {
-  if (tray) {
-    trayRef = tray;
+export function setupAutoUpdater() {
+  // Also covers ENABLE_DEV_UPDATES, which main.ts lets start the updater on its own.
+  if (!UPDATES_ENABLED) {
+    return;
   }
 
   log.info('Setting up auto-updater...');
   log.info(`Current app version: ${app.getVersion()}`);
   log.info(`Platform: ${process.platform}, Arch: ${process.arch}`);
-  log.info(`NODE_ENV: ${process.env.NODE_ENV}`);
   log.info(`ENABLE_DEV_UPDATES: ${process.env.ENABLE_DEV_UPDATES}`);
   log.info(`App is packaged: ${app.isPackaged}`);
   log.info(`App path: ${app.getAppPath()}`);
   log.info(`Resources path: ${process.resourcesPath}`);
 
+  reportFailedGithubInstall().catch((error) =>
+    log.warn('Could not check for a failed update install:', error)
+  );
+
   // Set the feed URL for GitHub releases
   const feedConfig = {
     provider: 'github' as const,
-    owner: 'block',
+    owner: 'aaif-goose',
     repo: 'goose',
     releaseType: 'release' as const,
+    // The installer manifest has its own name (scripts/generate-windows-update-manifest.js) so
+    // ZIP copies, which request latest.yml, are never moved onto the installer.
+    ...(isInstallerManaged(app.getPath('exe')) ? { channel: 'installer' } : {}),
   };
 
   log.info('Setting feed URL with config:', feedConfig);
@@ -273,8 +342,17 @@ export function setupAutoUpdater(tray?: Tray) {
     log.error('Error getting feed URL:', e);
   }
 
+  // Respect GOOSE_DISABLE_AUTO_DOWNLOAD env var (takes precedence over user setting)
+  const envDisabled =
+    process.env.GOOSE_DISABLE_AUTO_DOWNLOAD === '1' ||
+    process.env.GOOSE_DISABLE_AUTO_DOWNLOAD === 'true';
+  if (envDisabled) {
+    autoDownloadDisabled = true;
+    log.info('Auto-download disabled via GOOSE_DISABLE_AUTO_DOWNLOAD environment variable');
+  }
+
   // Configure auto-updater settings
-  autoUpdater.autoDownload = false; // We'll trigger downloads manually
+  autoUpdater.autoDownload = !autoDownloadDisabled;
   autoUpdater.autoInstallOnAppQuit = true;
 
   // Enable updates in development mode for testing
@@ -305,72 +383,140 @@ export function setupAutoUpdater(tray?: Tray) {
 
   // Check for updates on startup
   setTimeout(() => {
-    log.info('Checking for updates on startup...');
+    const currentVersion = autoUpdater.currentVersion?.version || app.getVersion();
+    const checkStartTime = Date.now();
+    log.info('=== STARTUP UPDATE CHECK INITIATED ===');
+    log.info(`Checking for updates on startup at ${new Date().toISOString()}`);
     log.info(`autoUpdater.currentVersion: ${JSON.stringify(autoUpdater.currentVersion)}`);
     log.info(`autoUpdater.getFeedURL(): ${autoUpdater.getFeedURL()}`);
+    log.info(
+      `Network online status: ${typeof navigator !== 'undefined' ? navigator.onLine : 'unknown'}`
+    );
 
-    autoUpdater.checkForUpdates().catch((err) => {
-      log.error('Error checking for updates on startup:', err);
-      log.error('Error details:', {
-        message: err.message,
-        stack: err.stack,
-        name: err.name,
-        code: 'code' in err ? err.code : undefined,
-      });
+    trackUpdateCheckStarted('startup', currentVersion);
 
-      // If electron-updater fails, try GitHub API as fallback
-      if (
-        err.message.includes('HttpError: 404') ||
-        err.message.includes('ERR_CONNECTION_REFUSED') ||
-        err.message.includes('ENOTFOUND') ||
-        err.message.includes('No published versions')
-      ) {
-        log.info('Using GitHub API fallback for startup update check...');
-        log.info('Fallback triggered by error containing:', err.message);
-        isUsingGitHubFallback = true;
+    // Set up a timeout warning for long-running checks
+    const timeoutWarning = setTimeout(() => {
+      log.warn(
+        `Update check still in progress after 30 seconds (started at ${new Date(checkStartTime).toISOString()})`
+      );
+    }, 30000);
 
-        githubUpdater
-          .checkForUpdates()
-          .then((result) => {
-            if (result.error) {
-              sendStatusToWindow('error', result.error);
-            } else if (result.updateAvailable) {
-              // Store GitHub update info
-              githubUpdateInfo = {
-                latestVersion: result.latestVersion,
-                downloadUrl: result.downloadUrl,
-                releaseUrl: result.releaseUrl,
-              };
+    const timeoutError = setTimeout(() => {
+      log.error(
+        `Update check appears stuck - no response after 60 seconds (started at ${new Date(checkStartTime).toISOString()})`
+      );
+    }, 60000);
 
-              updateAvailable = true;
-              lastUpdateState = { updateAvailable: true, latestVersion: result.latestVersion };
-              updateTrayIcon(true);
-              sendStatusToWindow('update-available', { version: result.latestVersion });
-            } else {
-              updateAvailable = false;
-              lastUpdateState = { updateAvailable: false };
-              updateTrayIcon(false);
-              sendStatusToWindow('update-not-available', {
-                version: autoUpdater.currentVersion.version,
+    autoUpdater
+      .checkForUpdates()
+      .then((result) => {
+        clearTimeout(timeoutWarning);
+        clearTimeout(timeoutError);
+        const duration = Date.now() - checkStartTime;
+        log.info(`=== STARTUP UPDATE CHECK COMPLETED in ${duration}ms ===`);
+        log.info('Update check result:', result);
+      })
+      .catch((err) => {
+        clearTimeout(timeoutWarning);
+        clearTimeout(timeoutError);
+        const duration = Date.now() - checkStartTime;
+        log.error(`=== STARTUP UPDATE CHECK FAILED after ${duration}ms ===`);
+        log.error('Error checking for updates on startup:', err);
+        log.error('Error details:', {
+          message: err.message,
+          stack: err.stack,
+          name: err.name,
+          code: 'code' in err ? err.code : undefined,
+        });
+
+        // If electron-updater fails, try GitHub API as fallback
+        if (canUseGithubFallback(err)) {
+          log.info('Using GitHub API fallback for startup update check...');
+          log.info('Fallback triggered by error containing:', err.message);
+          isUsingGitHubFallback = true;
+
+          githubUpdater
+            .checkForUpdates()
+            .then(async (result) => {
+              if (result.error) {
+                trackUpdateCheckCompleted('error', currentVersion, {
+                  usingFallback: true,
+                  errorType: result.error,
+                });
+                sendStatusToWindow('error', result.error);
+              } else if (result.updateAvailable) {
+                // Store GitHub update info
+                githubUpdateInfo = {
+                  latestVersion: result.latestVersion,
+                  downloadUrl: result.downloadUrl,
+                  releaseUrl: result.releaseUrl,
+                };
+
+                trackUpdateCheckCompleted('available', currentVersion, {
+                  latestVersion: result.latestVersion,
+                  usingFallback: true,
+                });
+
+                updateAvailable = true;
+                lastUpdateState = { updateAvailable: true, latestVersion: result.latestVersion };
+                updateTrayIcon(true);
+                sendStatusToWindow('update-available', { version: result.latestVersion });
+
+                if (!autoDownloadDisabled) {
+                  log.info('Auto-downloading update via GitHub fallback on startup...');
+                  await downloadGithubUpdate(result.downloadUrl!, result.latestVersion!);
+                } else {
+                  log.info('Auto-download disabled — skipping GitHub fallback download on startup');
+                }
+              } else {
+                trackUpdateCheckCompleted('not_available', currentVersion, {
+                  latestVersion: result.latestVersion,
+                  usingFallback: true,
+                });
+
+                updateAvailable = false;
+                lastUpdateState = { updateAvailable: false };
+                updateTrayIcon(false);
+                sendStatusToWindow('update-not-available', {
+                  version: autoUpdater.currentVersion.version,
+                });
+              }
+            })
+            .catch((fallbackError) => {
+              log.error('GitHub fallback also failed on startup:', fallbackError);
+              trackUpdateCheckCompleted('error', currentVersion, {
+                usingFallback: true,
+                errorType: 'github_fallback_failed',
               });
-            }
-          })
-          .catch((fallbackError) => {
-            log.error('GitHub fallback also failed on startup:', fallbackError);
+            });
+        } else {
+          trackUpdateCheckCompleted('error', currentVersion, {
+            usingFallback: false,
+            errorType: err.message,
           });
-      }
-    });
+        }
+      });
   }, 5000); // Wait 5 seconds after app starts
 
   // Handle update events
   autoUpdater.on('checking-for-update', () => {
     log.info('Auto-updater: Checking for update...');
     log.info(`Auto-updater: Feed URL during check: ${autoUpdater.getFeedURL()}`);
+    lastReportedProgress = 0; // Reset progress tracking for new check
     sendStatusToWindow('checking-for-update');
   });
 
   autoUpdater.on('update-available', (info: UpdateInfo) => {
     log.info('Update available:', info);
+    const currentVersion = autoUpdater.currentVersion?.version || app.getVersion();
+    trackUpdateCheckCompleted('available', currentVersion, {
+      latestVersion: info.version,
+      usingFallback: false,
+    });
+    if (!autoDownloadDisabled) {
+      trackUpdateDownloadStarted(info.version, 'electron-updater');
+    }
     updateAvailable = true;
     lastUpdateState = { updateAvailable: true, latestVersion: info.version };
     updateTrayIcon(true);
@@ -379,6 +525,11 @@ export function setupAutoUpdater(tray?: Tray) {
 
   autoUpdater.on('update-not-available', (info: UpdateInfo) => {
     log.info('Update not available:', info);
+    const currentVersion = autoUpdater.currentVersion?.version || app.getVersion();
+    trackUpdateCheckCompleted('not_available', currentVersion, {
+      latestVersion: info.version,
+      usingFallback: false,
+    });
     updateAvailable = false;
     lastUpdateState = { updateAvailable: false };
     updateTrayIcon(false);
@@ -396,12 +547,7 @@ export function setupAutoUpdater(tray?: Tray) {
     });
 
     // Check if this is a 404 error (missing update files) or connection error
-    if (
-      err.message.includes('HttpError: 404') ||
-      err.message.includes('ERR_CONNECTION_REFUSED') ||
-      err.message.includes('ENOTFOUND') ||
-      err.message.includes('No published versions')
-    ) {
+    if (canUseGithubFallback(err)) {
       log.info('Falling back to GitHub API for update check...');
       log.info('Fallback triggered by error:', err.message);
       isUsingGitHubFallback = true;
@@ -422,6 +568,13 @@ export function setupAutoUpdater(tray?: Tray) {
           updateAvailable = true;
           updateTrayIcon(true);
           sendStatusToWindow('update-available', { version: result.latestVersion });
+
+          if (!autoDownloadDisabled) {
+            log.info('Auto-downloading update via GitHub fallback after error...');
+            await downloadGithubUpdate(result.downloadUrl!, result.latestVersion!);
+          } else {
+            log.info('Auto-download disabled — skipping GitHub fallback download after error');
+          }
         } else {
           updateAvailable = false;
           updateTrayIcon(false);
@@ -442,17 +595,108 @@ export function setupAutoUpdater(tray?: Tray) {
   });
 
   autoUpdater.on('download-progress', (progressObj) => {
-    let log_message = 'Download speed: ' + progressObj.bytesPerSecond;
-    log_message = log_message + ' - Downloaded ' + progressObj.percent + '%';
-    log_message = log_message + ' (' + progressObj.transferred + '/' + progressObj.total + ')';
-    log.info(log_message);
-    sendStatusToWindow('download-progress', progressObj);
+    const roundedPercent = Math.round(progressObj.percent);
+
+    // Only send progress if it increased (prevents backward jumps)
+    if (roundedPercent > lastReportedProgress) {
+      lastReportedProgress = roundedPercent;
+      trackUpdateDownloadProgress(roundedPercent);
+
+      const log_message = `Download: ${roundedPercent}% (${progressObj.transferred}/${progressObj.total}) @ ${Math.round(progressObj.bytesPerSecond / 1024)} KB/s`;
+      log.info(log_message);
+
+      sendStatusToWindow('download-progress', {
+        ...progressObj,
+        percent: roundedPercent,
+      });
+    }
   });
 
   autoUpdater.on('update-downloaded', (info: UpdateInfo) => {
     log.info('Update downloaded:', info);
+    trackUpdateDownloadCompleted(true, info.version, 'electron-updater');
     sendStatusToWindow('update-downloaded', info);
+
+    // Show native notification
+    const notification = new Notification({
+      title: 'Update Ready',
+      body: `Version ${info.version} will be installed when you quit Goose. Click to install now.`,
+    });
+    notification.show();
+
+    // Optional: Add click handler to install immediately
+    notification.on('click', () => {
+      trackUpdateInstallInitiated(info.version, 'electron-updater', 'quit_and_install');
+      autoUpdater.quitAndInstall(false, true);
+    });
   });
+}
+
+function showGithubRestartNotification(update: DownloadedGithubUpdate) {
+  githubRestartNotification?.close();
+  githubRestartNotification = new Notification({
+    title: 'Update Ready',
+    body: `Version ${update.version} has been downloaded. Click to restart Goose now and install it.`,
+  });
+  githubRestartNotification.on('click', () => {
+    installGithubUpdate(update).catch((error) => {
+      log.error('Error installing update from notification:', error);
+      if (!(error instanceof UpdateNeedsPermissionError)) {
+        new Notification({
+          title: 'Update failed',
+          body: errorMessage(error, 'Goose could not install the update.'),
+        }).show();
+      }
+    });
+  });
+  githubRestartNotification.show();
+}
+
+async function reportFailedGithubInstall() {
+  const reason = await takeInstallFailure();
+  if (!reason) {
+    return;
+  }
+  log.error(`Previous update was not installed: ${reason}`);
+  new Notification({
+    title: 'Update not installed',
+    body: `${reason} Goose is still on version ${app.getVersion()}.`,
+  }).show();
+}
+
+function installGithubUpdate(update: DownloadedGithubUpdate): Promise<void> {
+  if (!githubInstall) {
+    githubInstall = runGithubInstall(update).catch((error) => {
+      githubInstall = null;
+      throw error;
+    });
+  }
+  return githubInstall;
+}
+
+async function runGithubInstall({ version, downloadPath }: DownloadedGithubUpdate): Promise<void> {
+  log.info(`Installing update ${version} from GitHub fallback...`);
+
+  try {
+    await fs.access(downloadPath);
+  } catch {
+    throw new Error('Update file not found. Please download the update first.');
+  }
+
+  trackUpdateInstallInitiated(version, 'github-fallback', 'auto_swap_and_relaunch');
+
+  const result = await githubUpdater.installUpdate(downloadPath);
+  if (!result.success) {
+    const message = result.error || 'Failed to install update';
+    if (result.needsPermission) {
+      new Notification({ title: 'Update needs permission', body: message }).show();
+      throw new UpdateNeedsPermissionError(message);
+    }
+    throw new Error(message);
+  }
+
+  log.info('Quitting app so the update swap can complete...');
+  setTimeout(() => app.quit(), 0);
 }
 
 interface UpdaterEvent {
@@ -467,10 +711,47 @@ function sendStatusToWindow(event: string, data?: unknown) {
   });
 }
 
+async function downloadGithubUpdate(downloadUrl: string, version: string) {
+  const isCurrentUpdate = () =>
+    isUsingGitHubFallback &&
+    githubUpdateInfo.downloadUrl === downloadUrl &&
+    githubUpdateInfo.latestVersion === version;
+
+  lastReportedProgress = 0;
+  trackUpdateDownloadStarted(version, 'github-fallback');
+
+  const result = await githubUpdater.downloadUpdate(downloadUrl, version, (percent) => {
+    if (isCurrentUpdate() && percent > lastReportedProgress) {
+      lastReportedProgress = percent;
+      trackUpdateDownloadProgress(percent);
+      sendStatusToWindow('download-progress', { percent });
+    }
+  });
+
+  if (!result.success || !result.downloadPath) {
+    const error = result.error || 'Download failed';
+    trackUpdateDownloadCompleted(false, version, 'github-fallback', error);
+    return { success: false, error };
+  }
+
+  trackUpdateDownloadCompleted(true, version, 'github-fallback');
+  if (isCurrentUpdate()) {
+    const downloaded = { version, downloadPath: result.downloadPath };
+    githubUpdateInfo.downloaded = downloaded;
+    sendStatusToWindow('update-downloaded', { version });
+    showGithubRestartNotification(downloaded);
+  }
+  return { success: true, error: null };
+}
+
 function updateTrayIcon(hasUpdate: boolean) {
   if (!trayRef) return;
 
-  const isDev = process.env.NODE_ENV === 'development';
+  if (process.env.GOOSE_VERSION) {
+    hasUpdate = false;
+  }
+
+  const isDev = !app.isPackaged;
   let iconPath: string;
 
   if (hasUpdate) {

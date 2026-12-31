@@ -1,135 +1,115 @@
 import React, { createContext, useContext, useState, useEffect, useMemo, useCallback } from 'react';
+import { acpReadAllConfig, acpReadConfig, acpRemoveConfig, acpUpsertConfig } from '../acp/config';
+import { acpListProviderDetails } from '../acp/providers';
 import {
-  readAllConfig,
-  readConfig,
-  removeConfig,
-  upsertConfig,
-  getExtensions as apiGetExtensions,
-  addExtension as apiAddExtension,
-  removeExtension as apiRemoveExtension,
-  providers,
-  getProviderModels as apiGetProviderModels,
-} from '../api';
-import type {
-  ConfigResponse,
-  UpsertConfigQuery,
-  ConfigKeyQuery,
-  ExtensionResponse,
-  ProviderDetails,
-  ExtensionQuery,
-  ExtensionConfig,
-} from '../api';
-import { removeShims } from './settings/extensions/utils';
+  type AddConfigExtensionOptions,
+  getConfiguredExtensions,
+  addConfigExtension,
+  removeConfigExtension,
+  setConfigExtensionEnabled,
+} from '../acp/extensions';
+import { pruneDeprecatedBundledExtensions, syncBundledExtensions } from './settings/extensions';
+import { nameToKey } from './settings/extensions/utils';
+import type { ExtensionConfig } from '../types/extensions';
+import type { ProviderDetails } from '../types/providers';
 
-export type { ExtensionConfig } from '../api/types.gen';
+export type { ExtensionConfig } from '../types/extensions';
 
 // Define a local version that matches the structure of the imported one
 export type FixedExtensionEntry = ExtensionConfig & {
   enabled: boolean;
+  configKey?: string;
+  extensionKey?: string;
 };
 
+type ConfigMap = Record<string, unknown>;
+
 interface ConfigContextType {
-  config: ConfigResponse['config'];
+  config: ConfigMap;
   providersList: ProviderDetails[];
   extensionsList: FixedExtensionEntry[];
+  extensionWarnings: string[];
   upsert: (key: string, value: unknown, is_secret: boolean) => Promise<void>;
-  read: (key: string, is_secret: boolean) => Promise<unknown>;
+  read: (key: string, is_secret: boolean, options?: { throwOnError?: boolean }) => Promise<unknown>;
   remove: (key: string, is_secret: boolean) => Promise<void>;
-  addExtension: (name: string, config: ExtensionConfig, enabled: boolean) => Promise<void>;
-  toggleExtension: (name: string) => Promise<void>;
+  addExtension: (
+    name: string,
+    config: ExtensionConfig,
+    enabled: boolean,
+    options?: AddConfigExtensionOptions
+  ) => Promise<void>;
+  setExtensionEnabled: (configKey: string, enabled: boolean) => Promise<void>;
   removeExtension: (name: string) => Promise<void>;
   getProviders: (b: boolean) => Promise<ProviderDetails[]>;
   getExtensions: (b: boolean) => Promise<FixedExtensionEntry[]>;
-  getProviderModels: (providerName: string) => Promise<string[]>;
-  disableAllExtensions: () => Promise<void>;
-  enableBotExtensions: (extensions: ExtensionConfig[]) => Promise<void>;
 }
 
 interface ConfigProviderProps {
   children: React.ReactNode;
 }
 
-export class MalformedConfigError extends Error {
-  constructor() {
-    super('Check contents of ~/.config/goose/config.yaml');
-    this.name = 'MalformedConfigError';
-    Object.setPrototypeOf(this, MalformedConfigError.prototype);
-  }
-}
-
 const ConfigContext = createContext<ConfigContextType | undefined>(undefined);
 
 export const ConfigProvider: React.FC<ConfigProviderProps> = ({ children }) => {
-  const [config, setConfig] = useState<ConfigResponse['config']>({});
+  const [config, setConfig] = useState<ConfigMap>({});
   const [providersList, setProvidersList] = useState<ProviderDetails[]>([]);
   const [extensionsList, setExtensionsList] = useState<FixedExtensionEntry[]>([]);
+  const [extensionWarnings, setExtensionWarnings] = useState<string[]>([]);
+
+  // Ref to access providersList in getProviders without recreating the callback
+  const providersListRef = React.useRef<ProviderDetails[]>(providersList);
+  providersListRef.current = providersList;
 
   const reloadConfig = useCallback(async () => {
-    const response = await readAllConfig();
-    setConfig(response.data?.config || {});
+    const config = await acpReadAllConfig();
+    setConfig(config);
   }, []);
 
   const upsert = useCallback(
     async (key: string, value: unknown, isSecret: boolean = false) => {
-      const query: UpsertConfigQuery = {
-        key: key,
-        value: value,
-        is_secret: isSecret,
-      };
-      await upsertConfig({
-        body: query,
-      });
+      await acpUpsertConfig(key, value, isSecret);
       await reloadConfig();
     },
     [reloadConfig]
   );
 
-  const read = useCallback(async (key: string, is_secret: boolean = false) => {
-    const query: ConfigKeyQuery = { key: key, is_secret: is_secret };
-    const response = await readConfig({
-      body: query,
-    });
-    return response.data;
-  }, []);
+  const read = useCallback(
+    async (key: string, is_secret: boolean = false, options?: { throwOnError?: boolean }) => {
+      try {
+        return await acpReadConfig(key, is_secret);
+      } catch (error) {
+        if (options?.throwOnError) {
+          throw error;
+        }
+        return null;
+      }
+    },
+    []
+  );
 
   const remove = useCallback(
     async (key: string, is_secret: boolean) => {
-      const query: ConfigKeyQuery = { key: key, is_secret: is_secret };
-      await removeConfig({
-        body: query,
-      });
+      await acpRemoveConfig(key, is_secret);
       await reloadConfig();
     },
     [reloadConfig]
   );
 
   const refreshExtensions = useCallback(async () => {
-    const result = await apiGetExtensions();
-
-    if (result.response.status === 422) {
-      throw new MalformedConfigError();
-    }
-
-    if (result.error && !result.data) {
-      console.log(result.error);
-      return extensionsList;
-    }
-
-    const extensionResponse: ExtensionResponse = result.data!;
-    setExtensionsList(extensionResponse.extensions);
-    return extensionResponse.extensions;
-  }, [extensionsList]);
+    const { extensions, warnings } = await getConfiguredExtensions();
+    setExtensionsList(extensions);
+    setExtensionWarnings(warnings || []);
+    return extensions;
+  }, []);
 
   const addExtension = useCallback(
-    async (name: string, config: ExtensionConfig, enabled: boolean) => {
-      // remove shims if present
-      if (config.type === 'stdio') {
-        config.cmd = removeShims(config.cmd);
-      }
-      const query: ExtensionQuery = { name, config, enabled };
-      await apiAddExtension({
-        body: query,
-      });
+    async (
+      _name: string,
+      config: ExtensionConfig,
+      enabled: boolean,
+      options?: AddConfigExtensionOptions
+    ) => {
+      await addConfigExtension(config, enabled, options);
       await reloadConfig();
       // Refresh extensions list after successful addition
       await refreshExtensions();
@@ -139,12 +119,13 @@ export const ConfigProvider: React.FC<ConfigProviderProps> = ({ children }) => {
 
   const removeExtension = useCallback(
     async (name: string) => {
-      await apiRemoveExtension({ path: { name: name } });
+      const entry = extensionsList.find((ext) => ext.name === name);
+      await removeConfigExtension(entry?.configKey ?? nameToKey(name));
       await reloadConfig();
       // Refresh extensions list after successful removal
       await refreshExtensions();
     },
-    [reloadConfig, refreshExtensions]
+    [extensionsList, reloadConfig, refreshExtensions]
   );
 
   const getExtensions = useCallback(
@@ -157,62 +138,41 @@ export const ConfigProvider: React.FC<ConfigProviderProps> = ({ children }) => {
     [extensionsList, refreshExtensions]
   );
 
-  const toggleExtension = useCallback(
-    async (name: string) => {
-      const exts = await getExtensions(true);
-      const extension = exts.find((ext) => ext.name === name);
-
-      if (extension) {
-        await addExtension(name, extension, !extension.enabled);
-      }
+  const setExtensionEnabled = useCallback(
+    async (configKey: string, enabled: boolean) => {
+      await setConfigExtensionEnabled(configKey, enabled);
+      await reloadConfig();
+      await refreshExtensions();
     },
-    [addExtension, getExtensions]
+    [reloadConfig, refreshExtensions]
   );
 
-  const getProviders = useCallback(
-    async (forceRefresh = false): Promise<ProviderDetails[]> => {
-      if (forceRefresh || providersList.length === 0) {
-        try {
-          const response = await providers();
-          const providersData = response.data || [];
-          setProvidersList(providersData);
-          return providersData;
-        } catch (error) {
-          console.error('Failed to fetch providers:', error);
-          return [];
-        }
+  const getProviders = useCallback(async (forceRefresh = false): Promise<ProviderDetails[]> => {
+    if (forceRefresh || providersListRef.current.length === 0) {
+      try {
+        const providersData = await acpListProviderDetails();
+        providersListRef.current = providersData;
+        setProvidersList(providersData);
+        return providersData;
+      } catch (error) {
+        console.error('Failed to fetch providers:', error);
+        return providersListRef.current;
       }
-      return providersList;
-    },
-    [providersList]
-  );
-
-  const getProviderModels = useCallback(async (providerName: string): Promise<string[]> => {
-    try {
-      const response = await apiGetProviderModels({
-        path: { name: providerName },
-        headers: {
-          'X-Secret-Key': await window.electron.getSecretKey(),
-        },
-      });
-      return response.data || [];
-    } catch (error) {
-      console.error(`Failed to fetch models for provider ${providerName}:`, error);
-      return [];
     }
+    return providersListRef.current;
   }, []);
 
   useEffect(() => {
     // Load all configuration data and providers on mount
     (async () => {
       // Load config
-      const configResponse = await readAllConfig();
-      setConfig(configResponse.data?.config || {});
+      const configResponse = await acpReadAllConfig();
+      setConfig(configResponse);
 
       // Load providers
       try {
-        const providersResponse = await providers();
-        const providersData = providersResponse.data || [];
+        const providersData = await acpListProviderDetails();
+        providersListRef.current = providersData;
         setProvidersList(providersData);
       } catch (error) {
         console.error('Failed to load providers:', error);
@@ -221,8 +181,33 @@ export const ConfigProvider: React.FC<ConfigProviderProps> = ({ children }) => {
 
       // Load extensions
       try {
-        const extensionsResponse = await apiGetExtensions();
-        setExtensionsList(extensionsResponse.data?.extensions || []);
+        const extensionsResponse = await getConfiguredExtensions();
+        let extensions = extensionsResponse.extensions;
+
+        // Always sync bundled extensions from bundled-extensions.json
+        // This ensures:
+        // 1. Fresh installs get the default extensions (developer, computercontroller, etc.)
+        // 2. Existing users get NEW bundled extensions added in subsequent releases
+        // The syncBundledExtensions function skips extensions that already exist and are marked as bundled
+        // Platform extensions (code_execution, todo, etc.) are handled by the backend
+        const addExtensionForSync = async (
+          _name: string,
+          config: ExtensionConfig,
+          enabled: boolean
+        ) => {
+          await addConfigExtension(config, enabled);
+        };
+        const removeExtensionForSync = async (configKey: string) => {
+          await removeConfigExtension(configKey);
+        };
+        extensions = await pruneDeprecatedBundledExtensions(extensions, removeExtensionForSync);
+        await syncBundledExtensions(extensions, addExtensionForSync);
+        // Reload extensions after sync
+        const refreshedResponse = await getConfiguredExtensions();
+        extensions = refreshedResponse.extensions;
+
+        setExtensionsList(extensions);
+        setExtensionWarnings(extensionsResponse.warnings || []);
       } catch (error) {
         console.error('Failed to load extensions:', error);
       }
@@ -230,53 +215,33 @@ export const ConfigProvider: React.FC<ConfigProviderProps> = ({ children }) => {
   }, []);
 
   const contextValue = useMemo(() => {
-    const disableAllExtensions = async () => {
-      const currentExtensions = await getExtensions(true);
-      for (const ext of currentExtensions) {
-        if (ext.enabled) {
-          await addExtension(ext.name, ext, false);
-        }
-      }
-      await reloadConfig();
-    };
-
-    const enableBotExtensions = async (extensions: ExtensionConfig[]) => {
-      for (const ext of extensions) {
-        await addExtension(ext.name, ext, true);
-      }
-      await reloadConfig();
-    };
-
     return {
       config,
       providersList,
       extensionsList,
+      extensionWarnings,
       upsert,
       read,
       remove,
       addExtension,
       removeExtension,
-      toggleExtension,
+      setExtensionEnabled,
       getProviders,
       getExtensions,
-      getProviderModels,
-      disableAllExtensions,
-      enableBotExtensions,
     };
   }, [
     config,
     providersList,
     extensionsList,
+    extensionWarnings,
     upsert,
     read,
     remove,
     addExtension,
     removeExtension,
-    toggleExtension,
+    setExtensionEnabled,
     getProviders,
     getExtensions,
-    getProviderModels,
-    reloadConfig,
   ]);
 
   return <ConfigContext.Provider value={contextValue}>{children}</ConfigContext.Provider>;

@@ -1,13 +1,13 @@
-export function formatMessageTimestamp(timestamp: number): string {
-  // Convert from Unix timestamp (seconds) to milliseconds
-  const date = new Date(timestamp * 1000);
+import { currentLocale } from '../i18n';
+
+export function formatMessageTimestamp(timestamp?: number): string {
+  const date = timestamp ? new Date(timestamp * 1000) : new Date();
   const now = new Date();
 
-  // Format time as HH:MM AM/PM
-  const timeStr = date.toLocaleTimeString('en-US', {
+  // Format time using locale's default hour cycle
+  const timeStr = date.toLocaleTimeString(currentLocale, {
     hour: 'numeric',
     minute: '2-digit',
-    hour12: true,
   });
 
   // Check if the message is from today
@@ -19,8 +19,8 @@ export function formatMessageTimestamp(timestamp: number): string {
     return timeStr;
   }
 
-  // If not today, format as MM/DD/YYYY HH:MM AM/PM
-  const dateStr = date.toLocaleDateString('en-US', {
+  // If not today, format as localized date + time
+  const dateStr = date.toLocaleDateString(currentLocale, {
     month: '2-digit',
     day: '2-digit',
     year: 'numeric',
@@ -28,3 +28,42 @@ export function formatMessageTimestamp(timestamp: number): string {
 
   return `${dateStr} ${timeStr}`;
 }
+
+export interface ClockDisplay {
+  time: string;
+  meridiem: string;
+  hour: number;
+}
+
+export function formatClockDisplay(
+  date: Date = new Date(),
+  locale: string = currentLocale
+): ClockDisplay {
+  const hour = date.getHours();
+
+  try {
+    const formatter = new Intl.DateTimeFormat(locale, {
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+
+    const parts = formatter.formatToParts(date);
+    const dayPeriodPart = parts.find((p) => p.type === 'dayPeriod');
+    const meridiem = dayPeriodPart ? dayPeriodPart.value : '';
+
+    const time = parts
+      .filter((p) => p.type !== 'dayPeriod')
+      .map((p) => p.value)
+      .join('')
+      .trim();
+
+    return { time, meridiem, hour };
+  } catch {
+    const minutes = date.getMinutes();
+    const meridiem = hour >= 12 ? 'PM' : 'AM';
+    const displayHour = ((hour + 11) % 12) + 1;
+    const time = `${displayHour}:${String(minutes).padStart(2, '0')}`;
+    return { time, meridiem, hour };
+  }
+}
+

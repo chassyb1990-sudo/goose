@@ -45,10 +45,28 @@ declare module '*.md?raw' {
   export default value;
 }
 
-// Extend Window interface to include global recipe creation flag
 declare global {
   interface Window {
     isCreatingRecipe?: boolean;
+  }
+
+  interface WindowEventMap {
+    'add-active-session': CustomEvent<{
+      sessionId: string;
+      initialMessage?: string;
+    }>;
+    'clear-initial-message': CustomEvent<{
+      sessionId: string;
+    }>;
+    responseStyleChanged: CustomEvent;
+    showThinkingChanged: CustomEvent;
+    'session-created': CustomEvent<{ session?: import('./types/session').Session }>;
+    'session-deleted': CustomEvent<{ sessionId: string }>;
+    'session-renamed': CustomEvent<{
+      sessionId: string;
+      newName: string;
+      userInitiated?: boolean;
+    }>;
   }
 }
 

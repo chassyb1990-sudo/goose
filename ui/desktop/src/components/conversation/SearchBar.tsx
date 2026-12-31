@@ -1,8 +1,32 @@
 import React, { useEffect, useState, useRef, KeyboardEvent } from 'react';
+import { defineMessages, useIntl } from '../../i18n';
 import { Search as SearchIcon } from 'lucide-react';
 import { ArrowDown, ArrowUp, Close } from '../icons';
-import { debounce } from 'lodash';
+import debounce from 'lodash/debounce';
 import { Button } from '../ui/button';
+
+const i18nMessages = defineMessages({
+  defaultPlaceholder: {
+    id: 'searchBar.placeholder',
+    defaultMessage: 'Search conversation...',
+  },
+  caseSensitive: {
+    id: 'searchBar.caseSensitive',
+    defaultMessage: 'Case Sensitive',
+  },
+  previous: {
+    id: 'searchBar.previous',
+    defaultMessage: 'Previous ({shortcut})',
+  },
+  next: {
+    id: 'searchBar.next',
+    defaultMessage: 'Next ({shortcut})',
+  },
+  close: {
+    id: 'searchBar.close',
+    defaultMessage: 'Close ({shortcut})',
+  },
+});
 
 /**
  * Props for the SearchBar component
@@ -12,8 +36,8 @@ interface SearchBarProps {
   onSearch: (term: string, caseSensitive: boolean) => void;
   /** Callback fired when the search bar is closed */
   onClose: () => void;
-  /** Optional callback for navigating between search results */
-  onNavigate?: (direction: 'next' | 'prev') => void;
+  /** Callback for navigating between search results */
+  onNavigate: (direction: 'next' | 'prev') => void;
   /** Current search results state */
   searchResults?: {
     count: number;
@@ -23,6 +47,13 @@ interface SearchBarProps {
   inputRef?: React.RefObject<HTMLInputElement>;
   /** Initial search term */
   initialSearchTerm?: string;
+  /** Placeholder text for the search input */
+  placeholder?: string;
+  /** Show the case-sensitivity toggle (default: true). */
+  showCaseSensitive?: boolean;
+  /** Show the previous/next match navigation arrows (default: true). When hidden, the
+   * result counter shows the total instead of "current/total". */
+  showNavigation?: boolean;
 }
 
 /**
@@ -35,7 +66,12 @@ export const SearchBar: React.FC<SearchBarProps> = ({
   searchResults,
   inputRef: externalInputRef,
   initialSearchTerm = '',
+  placeholder,
+  showCaseSensitive = true,
+  showNavigation = true,
 }: SearchBarProps) => {
+  const intl = useIntl();
+  const resolvedPlaceholder = placeholder ?? intl.formatMessage(i18nMessages.defaultPlaceholder);
   const [searchTerm, setSearchTerm] = useState(initialSearchTerm);
   const [caseSensitive, setCaseSensitive] = useState(false);
   const [isExiting, setIsExiting] = useState(false);
@@ -117,7 +153,7 @@ export const SearchBar: React.FC<SearchBarProps> = ({
     e?.preventDefault();
     if (searchResults && searchResults.count > 0) {
       inputRef.current?.focus();
-      onNavigate?.(direction);
+      onNavigate(direction);
     }
   };
 
@@ -143,7 +179,7 @@ export const SearchBar: React.FC<SearchBarProps> = ({
 
   return (
     <div
-      className={`sticky top-0 bg-background-inverse text-text-inverse z-[60] mb-4 ${
+      className={`sticky top-0 bg-background-inverse text-text-inverse z-30 mb-4 ${
         isExiting ? 'search-bar-exit' : 'search-bar-enter'
       }`}
     >
@@ -158,68 +194,73 @@ export const SearchBar: React.FC<SearchBarProps> = ({
               value={searchTerm}
               onChange={handleSearch}
               onKeyDown={handleKeyDown}
-              placeholder="Search conversation..."
+              placeholder={resolvedPlaceholder}
               className="no-drag w-full text-sm pl-9 pr-24 py-3 bg-background-inverse text-text-inverse
                       placeholder:text-text-inverse/50 focus:outline-none 
-                       active:border-border-strong"
+                       active:border-border-secondary"
             />
           </div>
 
           <div className="absolute right-3 flex h-full items-center justify-end">
             <div className="flex items-center gap-1">
               <div className="w-16 text-right text-sm text-text-inverse/80 flex items-center justify-end">
-                {(() => {
-                  return localSearchResults?.count && localSearchResults.count > 0 && searchTerm
-                    ? `${localSearchResults.currentIndex}/${localSearchResults.count}`
-                    : null;
-                })()}
+                {showNavigation &&
+                localSearchResults?.count &&
+                localSearchResults.count > 0 &&
+                searchTerm
+                  ? `${localSearchResults.currentIndex}/${localSearchResults.count}`
+                  : null}
               </div>
             </div>
           </div>
         </div>
 
         <div className="flex items-center justify-center h-auto px-4 gap-2 flex-shrink-0">
-          <Button
-            onClick={toggleCaseSensitive}
-            variant="ghost"
-            className={`no-drag flex items-center justify-center min-w-[32px] h-[28px] rounded transition-all duration-150 ${
-              caseSensitive
-                ? 'bg-white/20 shadow-[inset_0_1px_2px_rgba(0,0,0,0.2)] text-text-inverse hover:bg-white/25'
-                : 'text-text-inverse/70 hover:text-text-inverse hover:bg-white/10'
-            }`}
-            title="Case Sensitive"
-          >
-            <span className="text-md font-normal">Aa</span>
-          </Button>
+          {showCaseSensitive && (
+            <Button
+              onClick={toggleCaseSensitive}
+              variant="ghost"
+              className={`no-drag flex items-center justify-center min-w-[32px] h-[28px] rounded transition-all duration-150 ${
+                caseSensitive
+                  ? 'bg-white/20 shadow-[inset_0_1px_2px_rgba(0,0,0,0.2)] text-text-inverse hover:bg-white/25'
+                  : 'text-text-inverse/70 hover:text-text-inverse hover:bg-white/10'
+              }`}
+              title={intl.formatMessage(i18nMessages.caseSensitive)}
+            >
+              <span className="text-md font-normal">Aa</span>
+            </Button>
+          )}
 
-          <div className="flex items-center gap-2">
-            <Button
-              onClick={(e) => handleNavigate('prev', e)}
-              variant="ghost"
-              className="no-drag flex items-center justify-center min-w-[32px] h-[28px] rounded transition-all duration-150 text-text-inverse/70 hover:text-text-inverse hover:bg-white/10"
-              title="Previous (↑)"
-            >
-              <ArrowUp
-                className={`h-5 w-5 transition-opacity ${!hasResults ? 'opacity-30' : ''}`}
-              />
-            </Button>
-            <Button
-              onClick={(e) => handleNavigate('next', e)}
-              variant="ghost"
-              className="no-drag flex items-center justify-center min-w-[32px] h-[28px] rounded transition-all duration-150 text-text-inverse/70 hover:text-text-inverse hover:bg-white/10"
-              title="Next (↓ or Enter)"
-            >
-              <ArrowDown
-                className={`h-5 w-5 transition-opacity ${!hasResults ? 'opacity-30' : ''}`}
-              />
-            </Button>
-          </div>
+          {showNavigation && (
+            <div className="flex items-center gap-2">
+              <Button
+                onClick={(e) => handleNavigate('prev', e)}
+                variant="ghost"
+                className="no-drag flex items-center justify-center min-w-[32px] h-[28px] rounded transition-all duration-150 text-text-inverse/70 hover:text-text-inverse hover:bg-white/10"
+                title={intl.formatMessage(i18nMessages.previous, { shortcut: '↑' })}
+              >
+                <ArrowUp
+                  className={`h-5 w-5 transition-opacity ${!hasResults ? 'opacity-30' : ''}`}
+                />
+              </Button>
+              <Button
+                onClick={(e) => handleNavigate('next', e)}
+                variant="ghost"
+                className="no-drag flex items-center justify-center min-w-[32px] h-[28px] rounded transition-all duration-150 text-text-inverse/70 hover:text-text-inverse hover:bg-white/10"
+                title={intl.formatMessage(i18nMessages.next, { shortcut: '↓ or Enter' })}
+              >
+                <ArrowDown
+                  className={`h-5 w-5 transition-opacity ${!hasResults ? 'opacity-30' : ''}`}
+                />
+              </Button>
+            </div>
+          )}
 
           <Button
             onClick={handleClose}
             variant="ghost"
             className="no-drag flex items-center justify-center min-w-[32px] h-[28px] rounded transition-all duration-150 text-text-inverse/70 hover:text-text-inverse hover:bg-white/10"
-            title="Close (Esc)"
+            title={intl.formatMessage(i18nMessages.close, { shortcut: 'Esc' })}
           >
             <Close className="h-5 w-5" />
           </Button>

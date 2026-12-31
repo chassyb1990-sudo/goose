@@ -1,34 +1,66 @@
-mod agent;
-mod context;
+mod active_run;
+pub mod context_report;
+pub mod execute_commands;
 pub mod extension;
-pub mod extension_malware_check;
+pub mod extension_config;
 pub mod extension_manager;
-pub mod final_output_tool;
+pub mod extension_runtime;
+pub(crate) mod gen_ai_telemetry;
 mod large_response_handler;
-pub mod model_selector;
+pub mod moim;
+pub mod platform_extensions;
+#[cfg(feature = "scheduler")]
 pub mod platform_tools;
 pub mod prompt_manager;
-pub mod recipe_tools;
-mod reply_parts;
+pub mod provider_manager;
+pub mod reply_parts;
 pub mod retry;
-mod router_tool_selector;
-mod router_tools;
+#[cfg(feature = "scheduler")]
 mod schedule_tool;
-pub mod sub_recipe_manager;
-pub mod subagent;
+mod services;
+mod session_hooks;
+mod session_runtime;
+pub mod state_machine;
+mod state_machine_builder;
 pub mod subagent_execution_tool;
-pub mod subagent_handler;
-mod subagent_task_config;
-pub mod todo_tools;
-mod tool_execution;
-mod tool_route_manager;
-mod tool_router_index_manager;
+pub(crate) mod subagent_handler;
+pub(crate) mod subagent_task_config;
+mod tool_confirmation_coordinator;
+pub mod tool_execution;
+pub mod tool_snapshot;
 pub mod types;
+pub mod validate_extensions;
 
-pub use agent::{Agent, AgentEvent};
-pub use extension::ExtensionConfig;
-pub use extension_manager::ExtensionManager;
+pub use active_run::ActiveRunRegistry;
+pub(crate) use active_run::StartRunError;
+pub use execute_commands::{context_management_unsupported_message, COMPACT_TRIGGERS};
+pub use extension::{ExtensionConfig, ExtensionError};
+pub use extension_manager::{ExtensionLoadResult, ExtensionManager};
+pub(crate) use large_response_handler::max_tool_response_size;
+pub use oi_kit_agent::events::AgentEvent;
+pub use oi_kit_agent::mcp::Container;
+pub use oi_kit_agent::mcp::{
+    container, malware_check as extension_malware_check, tool_schema_normalize,
+};
 pub use prompt_manager::PromptManager;
-pub use subagent::{SubAgent, SubAgentProgress, SubAgentStatus};
+#[cfg(feature = "scheduler")]
+pub use schedule_tool::ScheduleTool;
+pub use services::{GoosePlatform, StateMachineServices, StateMachineServicesConfig, TurnSettings};
+pub use session_runtime::{Attachment, SessionRuntime};
+pub use subagent_handler::SUBAGENT_TOOL_REQUEST_TYPE;
 pub use subagent_task_config::TaskConfig;
-pub use types::{FrontendTool, RetryConfig, SessionConfig, SuccessCheck};
+pub use tool_execution::ToolCallContext;
+pub use types::{RetryConfig, SessionConfig, SuccessCheck};
+
+pub(crate) fn latest_provider_session_id<'a>(
+    messages: &'a [crate::conversation::message::Message],
+    provider: &str,
+) -> Option<&'a str> {
+    let inference = messages
+        .iter()
+        .rev()
+        .find_map(|message| message.metadata.inference.as_ref())?;
+    (inference.provider == provider)
+        .then_some(inference.provider_session_id.as_deref())
+        .flatten()
+}

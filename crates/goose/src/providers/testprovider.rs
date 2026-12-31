@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -7,11 +7,16 @@ use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use super::base::{Provider, ProviderMetadata, ProviderUsage};
-use super::errors::ProviderError;
-use crate::conversation::message::Message;
-use crate::model::ModelConfig;
-use rmcp::model::Tool;
+#[cfg(test)]
+use super::base::stream_from_single_message;
+use super::base::{MessageStream, Provider, ProviderDef, ProviderMetadata};
+use crate::conversation::message::{Message, ToolResponse};
+use crate::utils::bytes_to_hex;
+use futures::future::BoxFuture;
+use oi_kit_providers::conversation::token_usage::ProviderUsage;
+use oi_kit_providers::errors::ProviderError;
+use oi_kit_providers::model::ModelConfig;
+use rmcp::model::{CallToolResult, Tool};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct TestInput {
@@ -36,14 +41,18 @@ pub struct TestProvider {
     inner: Option<Arc<dyn Provider>>,
     records: Arc<Mutex<HashMap<String, TestRecord>>>,
     file_path: String,
+    name: String,
 }
 
 impl TestProvider {
+    const PROVIDER_NAME: &str = "test";
+
     pub fn new_recording(inner: Arc<dyn Provider>, file_path: impl Into<String>) -> Self {
         Self {
             inner: Some(inner),
             records: Arc::new(Mutex::new(HashMap::new())),
             file_path: file_path.into(),
+            name: Self::PROVIDER_NAME.to_string(),
         }
     }
 
@@ -55,6 +64,7 @@ impl TestProvider {
             inner: None,
             records: Arc::new(Mutex::new(records)),
             file_path,
+            name: Self::PROVIDER_NAME.to_string(),
         })
     }
 
@@ -66,14 +76,45 @@ impl TestProvider {
     }
 
     fn hash_input(messages: &[Message]) -> String {
+        use crate::conversation::message::MessageContent;
+
+        // Strip internal metadata (e.g. tool_meta/_meta) from content before hashing.
+        // This metadata is used for internal routing (like goose_extension ownership)
+        // and isn't part of the semantic input the LLM sees, so it shouldn't affect
+        // replay matching.
         let stable_messages: Vec<_> = messages
             .iter()
-            .map(|msg| (msg.role.clone(), msg.content.clone()))
+            .map(|msg| {
+                let mut cleaned_content: Vec<_> = msg.content.to_vec();
+
+                for content in &mut cleaned_content {
+                    match content {
+                        MessageContent::ToolRequest(ref mut req) => {
+                            req.tool_meta = None;
+                        }
+                        MessageContent::ToolResponse(ToolResponse {
+                            tool_result:
+                                Ok(
+                                    ref mut result @ CallToolResult {
+                                        is_error: Some(false),
+                                        ..
+                                    },
+                                ),
+                            ..
+                        }) => {
+                            result.is_error = None;
+                            result.result_type = None;
+                        }
+                        _ => {}
+                    }
+                }
+                (msg.role.clone(), cleaned_content)
+            })
             .collect();
         let serialized = serde_json::to_string(&stable_messages).unwrap_or_default();
         let mut hasher = Sha256::new();
         hasher.update(serialized.as_bytes());
-        format!("{:x}", hasher.finalize())
+        bytes_to_hex(hasher.finalize())
     }
 
     fn load_records(file_path: &str) -> Result<HashMap<String, TestRecord>> {
@@ -98,31 +139,48 @@ impl TestProvider {
     }
 }
 
-#[async_trait]
-impl Provider for TestProvider {
+impl oi_kit_providers::base::ProviderDescriptor for TestProvider {
     fn metadata() -> ProviderMetadata {
         ProviderMetadata::new(
-            "test",
+            Self::PROVIDER_NAME,
             "Test Provider",
             "Provider for testing that can record/replay interactions",
-            "test-model",
-            vec!["test-model"],
             "",
             vec![],
         )
     }
+}
 
-    async fn complete_with_model(
+impl ProviderDef for TestProvider {
+    type Provider = Self;
+
+    fn from_env(
+        _extensions: Vec<crate::config::ExtensionConfig>,
+        _tls_config: Option<crate::providers::api_client::TlsConfig>,
+    ) -> BoxFuture<'static, Result<Self::Provider>> {
+        Box::pin(async { Err(anyhow!("TestProvider must be constructed explicitly")) })
+    }
+}
+
+#[async_trait]
+impl Provider for TestProvider {
+    fn get_name(&self) -> &str {
+        &self.name
+    }
+
+    async fn stream(
         &self,
-        _model_config: &ModelConfig,
+        model_config: &ModelConfig,
         system: &str,
         messages: &[Message],
         tools: &[Tool],
-    ) -> Result<(Message, ProviderUsage), ProviderError> {
+    ) -> Result<MessageStream, ProviderError> {
         let hash = Self::hash_input(messages);
 
         if let Some(inner) = &self.inner {
-            let (message, usage) = inner.complete(system, messages, tools).await?;
+            // Call inner provider's stream and collect it
+            let stream = inner.stream(model_config, system, messages, tools).await?;
+            let (message, usage) = super::base::collect_stream(stream).await?;
 
             let record = TestRecord {
                 input: TestInput {
@@ -141,11 +199,13 @@ impl Provider for TestProvider {
                 records.insert(hash, record);
             }
 
-            Ok((message, usage))
+            Ok(super::base::stream_from_single_message(message, usage))
         } else {
             let records = self.records.lock().unwrap();
             if let Some(record) = records.get(&hash) {
-                Ok((record.output.message.clone(), record.output.usage.clone()))
+                let message = record.output.message.clone();
+                let usage = record.output.usage.clone();
+                Ok(super::base::stream_from_single_message(message, usage))
             } else {
                 Err(ProviderError::ExecutionError(format!(
                     "No recorded response found for input hash: {}",
@@ -154,66 +214,44 @@ impl Provider for TestProvider {
             }
         }
     }
-
-    fn get_model_config(&self) -> ModelConfig {
-        ModelConfig::new_or_fail("test-model")
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::conversation::message::{Message, MessageContent};
-    use crate::providers::base::{ProviderUsage, Usage};
     use chrono::Utc;
-    use rmcp::model::{RawTextContent, Role, TextContent};
+    use oi_kit_providers::conversation::token_usage::{ProviderUsage, Usage};
+    use rmcp::model::{Role, TextContent};
     use std::env;
 
     #[derive(Clone)]
     struct MockProvider {
-        model_config: ModelConfig,
         response: String,
     }
 
     #[async_trait]
     impl Provider for MockProvider {
-        fn metadata() -> ProviderMetadata {
-            ProviderMetadata::new(
-                "mock",
-                "Mock Provider",
-                "Mock provider for testing",
-                "mock-model",
-                vec!["mock-model"],
-                "",
-                vec![],
-            )
+        fn get_name(&self) -> &str {
+            "mock-testprovider"
         }
 
-        async fn complete_with_model(
+        async fn stream(
             &self,
             _model_config: &ModelConfig,
             _system: &str,
             _messages: &[Message],
             _tools: &[Tool],
-        ) -> Result<(Message, ProviderUsage), ProviderError> {
-            Ok((
-                Message::new(
-                    Role::Assistant,
-                    Utc::now().timestamp(),
-                    vec![MessageContent::Text(TextContent {
-                        raw: RawTextContent {
-                            text: self.response.clone(),
-                            meta: None,
-                        },
-                        annotations: None,
-                    })],
-                ),
-                ProviderUsage::new("mock-model".to_string(), Usage::default()),
-            ))
-        }
-
-        fn get_model_config(&self) -> ModelConfig {
-            self.model_config.clone()
+        ) -> Result<MessageStream, ProviderError> {
+            let message = Message::new(
+                Role::Assistant,
+                Utc::now().timestamp(),
+                vec![MessageContent::Text(TextContent::new(
+                    self.response.clone(),
+                ))],
+            );
+            let usage = ProviderUsage::new("mock-model".to_string(), Usage::default());
+            Ok(stream_from_single_message(message, usage))
         }
     }
 
@@ -226,14 +264,16 @@ mod tests {
         );
 
         let mock = Arc::new(MockProvider {
-            model_config: ModelConfig::new_or_fail("mock-model"),
             response: "Hello, world!".to_string(),
         });
 
         {
             let test_provider = TestProvider::new_recording(mock, &temp_file);
+            let model_config = ModelConfig::new("test-model");
 
-            let result = test_provider.complete("You are helpful", &[], &[]).await;
+            let result = test_provider
+                .complete(&model_config, "You are helpful", &[], &[])
+                .await;
 
             assert!(result.is_ok());
             let (message, _) = result.unwrap();
@@ -248,8 +288,11 @@ mod tests {
 
         {
             let replay_provider = TestProvider::new_replaying(&temp_file).unwrap();
+            let model_config = ModelConfig::new("test-model");
 
-            let result = replay_provider.complete("You are helpful", &[], &[]).await;
+            let result = replay_provider
+                .complete(&model_config, "You are helpful", &[], &[])
+                .await;
 
             assert!(result.is_ok());
             let (message, _) = result.unwrap();
@@ -271,9 +314,10 @@ mod tests {
         );
 
         let replay_provider = TestProvider::new_replaying(&temp_file).unwrap();
+        let model_config = ModelConfig::new("test-model");
 
         let result = replay_provider
-            .complete("Different system prompt", &[], &[])
+            .complete(&model_config, "Different system prompt", &[], &[])
             .await;
 
         assert!(result.is_err());

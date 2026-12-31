@@ -1,7 +1,7 @@
 use crate::conversation::message::Message;
-use crate::providers::base::ProviderUsage;
-use crate::token_counter::create_async_token_counter;
+use crate::token_counter::create_token_counter;
 use anyhow::Result;
+use oi_kit_providers::conversation::token_usage::ProviderUsage;
 use rmcp::model::Tool;
 
 /// Ensures that ProviderUsage has token counts, estimating them if necessary.
@@ -17,13 +17,13 @@ pub async fn ensure_usage_tokens(
         return Ok(());
     }
 
-    let token_counter = create_async_token_counter()
+    let token_counter = create_token_counter()
         .await
         .map_err(|e| anyhow::anyhow!("Failed to create token counter: {}", e))?;
 
     if provider_usage.usage.input_tokens.is_none() {
         let input_count = token_counter.count_chat_tokens(system_prompt, request_messages, tools);
-        provider_usage.usage.input_tokens = Some(input_count as i32);
+        provider_usage.usage.input_tokens = Some(input_count as i64);
     }
 
     if provider_usage.usage.output_tokens.is_none() {
@@ -34,14 +34,14 @@ pub async fn ensure_usage_tokens(
             .collect::<Vec<_>>()
             .join(" ");
         let output_count = token_counter.count_tokens(&response_text);
-        provider_usage.usage.output_tokens = Some(output_count as i32);
+        provider_usage.usage.output_tokens = Some(output_count as i64);
     }
 
     if let (Some(input), Some(output)) = (
         provider_usage.usage.input_tokens,
         provider_usage.usage.output_tokens,
     ) {
-        provider_usage.usage.total_tokens = Some(input + output);
+        provider_usage.usage.total_tokens = Some(input.saturating_add(output));
     }
 
     Ok(())
@@ -51,7 +51,7 @@ pub async fn ensure_usage_tokens(
 mod tests {
     use super::*;
     use crate::conversation::message::Message;
-    use crate::providers::base::Usage;
+    use oi_kit_providers::conversation::token_usage::Usage;
 
     #[tokio::test]
     async fn test_ensure_usage_tokens_already_complete() {

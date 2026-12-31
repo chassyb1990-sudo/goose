@@ -1,5 +1,6 @@
-import { useEffect, useState, useCallback } from 'react';
-import { ArrowLeftRight, ExternalLink } from 'lucide-react';
+import { useEffect, useState, useCallback, useRef } from 'react';
+import { Bot, ExternalLink } from 'lucide-react';
+import { defineMessages, useIntl } from '../../../../i18n';
 
 import {
   Dialog,
@@ -13,25 +14,285 @@ import { Button } from '../../../ui/button';
 import { QUICKSTART_GUIDE_URL } from '../../providers/modal/constants';
 import { Input } from '../../../ui/input';
 import { Select } from '../../../ui/Select';
-import { useConfig } from '../../../ConfigContext';
+import { selectedModelOption } from './selectedModelOption';
+import {
+  acpListProviderDetails,
+  acpReadThinkingEffort,
+  acpSaveThinkingEffort,
+} from '../../../../acp/providers';
 import { useModelAndProvider } from '../../../ModelAndProviderContext';
 import type { View } from '../../../../utils/navigationUtils';
-import Model, { getProviderMetadata } from '../modelInterface';
+import Model, {
+  fetchModelReasoning,
+  fetchModelsForProviders,
+  getProviderMetadata,
+} from '../modelInterface';
 import { getPredefinedModelsFromEnv, shouldShowPredefinedModels } from '../predefinedModelsUtils';
+import type { ProviderDetails, ProviderType, ThinkingEffort } from '../../../../types/providers';
+import { trackModelChanged } from '../../../../utils/analytics';
+import { addToRecentModels } from '../../../../utils/recentModels';
+
+const i18n = defineMessages({
+  thinkingEffortOff: {
+    id: 'switchModelModal.thinkingEffortOff',
+    defaultMessage: 'Off - No extended thinking',
+  },
+  thinkingLevelLow: {
+    id: 'switchModelModal.thinkingLevelLow',
+    defaultMessage: 'Low - Better latency, lighter reasoning',
+  },
+  thinkingLevelHigh: {
+    id: 'switchModelModal.thinkingLevelHigh',
+    defaultMessage: 'High - Deeper reasoning, higher latency',
+  },
+  claudeEffortLow: {
+    id: 'switchModelModal.claudeEffortLow',
+    defaultMessage: 'Low - Minimal thinking, fastest responses',
+  },
+  claudeEffortMedium: {
+    id: 'switchModelModal.claudeEffortMedium',
+    defaultMessage: 'Medium - Moderate thinking',
+  },
+  claudeEffortHigh: {
+    id: 'switchModelModal.claudeEffortHigh',
+    defaultMessage: 'High - Deep reasoning (default)',
+  },
+  claudeEffortMax: {
+    id: 'switchModelModal.claudeEffortMax',
+    defaultMessage: 'Max - No constraints on thinking depth',
+  },
+  selectModel: {
+    id: 'switchModelModal.selectModel',
+    defaultMessage: 'Please select a model',
+  },
+  selectProvider: {
+    id: 'switchModelModal.selectProvider',
+    defaultMessage: 'Please select a provider',
+  },
+  selectOrEnterModel: {
+    id: 'switchModelModal.selectOrEnterModel',
+    defaultMessage: 'Please select or enter a model',
+  },
+  title: {
+    id: 'switchModelModal.title',
+    defaultMessage: 'Switch models',
+  },
+  description: {
+    id: 'switchModelModal.description',
+    defaultMessage: 'Select a provider and model to use for your conversations.',
+  },
+  chooseModel: {
+    id: 'switchModelModal.chooseModel',
+    defaultMessage: 'Choose a model:',
+  },
+  recommended: {
+    id: 'switchModelModal.recommended',
+    defaultMessage: 'Recommended',
+  },
+  thinkingLevel: {
+    id: 'switchModelModal.thinkingLevel',
+    defaultMessage: 'Thinking Level',
+  },
+  geminiOnly: {
+    id: 'switchModelModal.geminiOnly',
+    defaultMessage: '(Gemini 3 models only)',
+  },
+  selectThinkingLevel: {
+    id: 'switchModelModal.selectThinkingLevel',
+    defaultMessage: 'Select thinking level',
+  },
+  useOtherProvider: {
+    id: 'switchModelModal.useOtherProvider',
+    defaultMessage: 'Use other provider',
+  },
+  providerPlaceholder: {
+    id: 'switchModelModal.providerPlaceholder',
+    defaultMessage: 'Provider, type to search',
+  },
+  localModelsTitle: {
+    id: 'switchModelModal.localModelsTitle',
+    defaultMessage: 'Local models need to be downloaded first',
+  },
+  localModelsDescription: {
+    id: 'switchModelModal.localModelsDescription',
+    defaultMessage:
+      'To use local inference, you need to download a model to your computer first. Go to Settings → Models to manage local models.',
+  },
+  goToSettings: {
+    id: 'switchModelModal.goToSettings',
+    defaultMessage: 'Go to Settings',
+  },
+  couldNotContactProvider: {
+    id: 'switchModelModal.couldNotContactProvider',
+    defaultMessage: 'Could not contact provider',
+  },
+  checkProviderConfig: {
+    id: 'switchModelModal.checkProviderConfig',
+    defaultMessage: 'Check your provider configuration in Settings → Providers',
+  },
+  loadingModels: {
+    id: 'switchModelModal.loadingModels',
+    defaultMessage: 'Loading models…',
+  },
+  selectModelPlaceholder: {
+    id: 'switchModelModal.selectModelPlaceholder',
+    defaultMessage: 'Select a model, type to search',
+  },
+  customModelName: {
+    id: 'switchModelModal.customModelName',
+    defaultMessage: 'Custom model name',
+  },
+  backToModelList: {
+    id: 'switchModelModal.backToModelList',
+    defaultMessage: 'Back to model list',
+  },
+  typeModelName: {
+    id: 'switchModelModal.typeModelName',
+    defaultMessage: 'Type model name here',
+  },
+  extendedThinking: {
+    id: 'switchModelModal.extendedThinking',
+    defaultMessage: 'Extended Thinking',
+  },
+  selectThinkingMode: {
+    id: 'switchModelModal.selectThinkingMode',
+    defaultMessage: 'Select thinking mode',
+  },
+  thinkingEffort: {
+    id: 'switchModelModal.thinkingEffort',
+    defaultMessage: 'Thinking Effort',
+  },
+  selectEffortLevel: {
+    id: 'switchModelModal.selectEffortLevel',
+    defaultMessage: 'Select effort level',
+  },
+  thinkingBudget: {
+    id: 'switchModelModal.thinkingBudget',
+    defaultMessage: 'Thinking Budget (tokens)',
+  },
+  quickStartGuide: {
+    id: 'switchModelModal.quickStartGuide',
+    defaultMessage: 'Quick start guide',
+  },
+  cancel: {
+    id: 'switchModelModal.cancel',
+    defaultMessage: 'Cancel',
+  },
+  selectModelButton: {
+    id: 'switchModelModal.selectModelButton',
+    defaultMessage: 'Select model',
+  },
+  enterModelNotListed: {
+    id: 'switchModelModal.enterModelNotListed',
+    defaultMessage: 'Enter a model not listed...',
+  },
+  claudeAdaptive: {
+    id: 'switchModelModal.claudeAdaptive',
+    defaultMessage: 'Adaptive - Claude decides when and how much to think',
+  },
+  claudeEnabled: {
+    id: 'switchModelModal.claudeEnabled',
+    defaultMessage: 'Enabled - Fixed token budget for thinking',
+  },
+  claudeDisabled: {
+    id: 'switchModelModal.claudeDisabled',
+    defaultMessage: 'Disabled - No extended thinking',
+  },
+});
+
+// Thinking effort options are created inside the component to support i18n.
+
+const PREFERRED_MODEL_PATTERNS = [
+  /claude-sonnet-4/i,
+  /claude-4/i,
+  /gpt-4o(?!-mini)/i,
+  /claude-3-5-sonnet/i,
+  /claude-3\.5-sonnet/i,
+  /gpt-4-turbo/i,
+  /gpt-4(?!-|o)/i,
+  /claude-3-opus/i,
+  /claude-3-sonnet/i,
+  /gemini-pro/i,
+  /llama-3/i,
+  /gpt-4o-mini/i,
+  /claude-3-haiku/i,
+  /gemini/i,
+];
+
+function findPreferredModel(
+  models: { value: string; label: string; provider: string }[]
+): string | null {
+  if (models.length === 0) return null;
+
+  const validModels = models.filter(
+    (m) => m.value !== 'custom' && m.value !== '__loading__' && !m.value.startsWith('__')
+  );
+
+  if (validModels.length === 0) return null;
+
+  for (const pattern of PREFERRED_MODEL_PATTERNS) {
+    const match = validModels.find((m) => pattern.test(m.value));
+    if (match) {
+      return match.value;
+    }
+  }
+
+  return validModels[0].value;
+}
 
 type SwitchModelModalProps = {
   sessionId: string | null;
   onClose: () => void;
   setView: (view: View) => void;
+  onModelSelected?: (model: string, provider: string) => void;
+  initialProvider?: string | null;
+  titleOverride?: string;
+  sessionModel?: string | null;
+  sessionProvider?: string | null;
 };
-export const SwitchModelModal = ({ sessionId, onClose, setView }: SwitchModelModalProps) => {
-  const { getProviders, getProviderModels, read } = useConfig();
-  const { changeModel } = useModelAndProvider();
+export const SwitchModelModal = ({
+  sessionId,
+  onClose,
+  setView,
+  onModelSelected,
+  initialProvider,
+  titleOverride,
+  sessionModel,
+  sessionProvider,
+}: SwitchModelModalProps) => {
+  const intl = useIntl();
+
+  const THINKING_EFFORT_OPTIONS: { value: ThinkingEffort; label: string }[] = [
+    { value: 'off', label: intl.formatMessage(i18n.thinkingEffortOff) },
+    { value: 'low', label: intl.formatMessage(i18n.claudeEffortLow) },
+    { value: 'medium', label: intl.formatMessage(i18n.claudeEffortMedium) },
+    { value: 'high', label: intl.formatMessage(i18n.claudeEffortHigh) },
+    { value: 'max', label: intl.formatMessage(i18n.claudeEffortMax) },
+  ];
+
+  const {
+    changeModel,
+    currentModel: configModel,
+    currentProvider: configProvider,
+  } = useModelAndProvider();
+  // Use session-specific model/provider if available, otherwise fall back to config defaults
+  const currentModel = sessionModel ?? configModel;
+  const currentProvider = sessionProvider ?? configProvider;
   const [providerOptions, setProviderOptions] = useState<{ value: string; label: string }[]>([]);
-  type ModelOption = { value: string; label: string; provider: string; isDisabled?: boolean };
+  type ModelOption = {
+    value: string;
+    label: string;
+    provider: string;
+    isDisabled?: boolean;
+    reasoning?: boolean;
+  };
   const [modelOptions, setModelOptions] = useState<{ options: ModelOption[] }[]>([]);
-  const [provider, setProvider] = useState<string | null>(null);
-  const [model, setModel] = useState<string>('');
+  const [provider, setProvider] = useState<string | null>(
+    initialProvider || currentProvider || null
+  );
+  const [model, setModel] = useState<string>(
+    initialProvider && initialProvider !== currentProvider ? '' : currentModel || ''
+  );
   const [isCustomModel, setIsCustomModel] = useState(false);
   const [validationErrors, setValidationErrors] = useState({
     provider: '',
@@ -43,6 +304,60 @@ export const SwitchModelModal = ({ sessionId, onClose, setView }: SwitchModelMod
   const [selectedPredefinedModel, setSelectedPredefinedModel] = useState<Model | null>(null);
   const [predefinedModels, setPredefinedModels] = useState<Model[]>([]);
   const [loadingModels, setLoadingModels] = useState<boolean>(false);
+  const [userClearedModel, setUserClearedModel] = useState(false);
+  const [providerErrors, setProviderErrors] = useState<Record<string, string>>({});
+  const [providerWarnings, setProviderWarnings] = useState<Record<string, string>>({});
+  const [activeProvidersList, setActiveProvidersList] = useState<ProviderDetails[]>([]);
+  const fetchedProviders = useRef<Set<string>>(new Set());
+  const reasoningRequestId = useRef(0);
+  const [thinkingEffort, setThinkingEffort] = useState<ThinkingEffort | null>(null);
+  const [selectedModelReasoning, setSelectedModelReasoning] = useState<boolean | null>(null);
+
+  const modelReasoning = selectedModelReasoning ?? selectedPredefinedModel?.reasoning;
+  const showThinkingControl = modelReasoning === true;
+  const resolveSelectedModelReasoning = useCallback(
+    (providerName: string, modelName: string, fallback?: boolean) => {
+      const requestId = ++reasoningRequestId.current;
+      setSelectedModelReasoning(fallback ?? null);
+      fetchModelReasoning(providerName, modelName, fallback).then((reasoning) => {
+        if (requestId === reasoningRequestId.current) {
+          setSelectedModelReasoning(reasoning);
+        }
+      });
+    },
+    []
+  );
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const effort = await acpReadThinkingEffort();
+        if (effort) setThinkingEffort(effort);
+      } catch (e) {
+        console.warn('Could not read thinking effort, using default:', e);
+      }
+    })();
+  }, []);
+
+  useEffect(() => {
+    if (!provider || !model) return;
+
+    const selectedOption = modelOptions
+      .flatMap((group) => group.options)
+      .find((option) => option.provider === provider && option.value === model);
+
+    if (selectedOption) {
+      resolveSelectedModelReasoning(provider, model, selectedOption.reasoning);
+      return;
+    }
+
+    setSelectedModelReasoning(null);
+    const timeout = setTimeout(() => {
+      resolveSelectedModelReasoning(provider, model);
+    }, 400);
+
+    return () => clearTimeout(timeout);
+  }, [model, provider, modelOptions, resolveSelectedModelReasoning]);
 
   // Validate form data
   const validateForm = useCallback(() => {
@@ -54,17 +369,17 @@ export const SwitchModelModal = ({ sessionId, onClose, setView }: SwitchModelMod
 
     if (usePredefinedModels) {
       if (!selectedPredefinedModel) {
-        errors.model = 'Please select a model';
+        errors.model = intl.formatMessage(i18n.selectModel);
         formIsValid = false;
       }
     } else {
       if (!provider) {
-        errors.provider = 'Please select a provider';
+        errors.provider = intl.formatMessage(i18n.selectProvider);
         formIsValid = false;
       }
 
       if (!model) {
-        errors.model = 'Please select or enter a model';
+        errors.model = intl.formatMessage(i18n.selectOrEnterModel);
         formIsValid = false;
       }
     }
@@ -72,7 +387,7 @@ export const SwitchModelModal = ({ sessionId, onClose, setView }: SwitchModelMod
     setValidationErrors(errors);
     setIsValid(formIsValid);
     return formIsValid;
-  }, [model, provider, usePredefinedModels, selectedPredefinedModel]);
+  }, [model, provider, usePredefinedModels, selectedPredefinedModel, intl]);
 
   const handleClose = () => {
     onClose();
@@ -88,12 +403,41 @@ export const SwitchModelModal = ({ sessionId, onClose, setView }: SwitchModelMod
       if (usePredefinedModels && selectedPredefinedModel) {
         modelObj = selectedPredefinedModel;
       } else {
-        const providerMetaData = await getProviderMetadata(provider || '', getProviders);
+        const providerMetaData = await getProviderMetadata(provider || '');
         const providerDisplayName = providerMetaData.display_name;
-        modelObj = { name: model, provider: provider, subtext: providerDisplayName } as Model;
+        modelObj = {
+          name: model,
+          provider: provider,
+          subtext: providerDisplayName,
+        } as Model;
+      }
+      modelObj = {
+        ...modelObj,
+        reasoning: selectedModelReasoning ?? modelObj.reasoning,
+      };
+
+      if (showThinkingControl) {
+        const effort = thinkingEffort ?? modelObj.request_params?.thinking_effort ?? 'off';
+        modelObj = {
+          ...modelObj,
+          request_params: { ...modelObj.request_params, thinking_effort: effort },
+        };
+        acpSaveThinkingEffort(effort).catch(console.warn);
       }
 
-      await changeModel(sessionId, modelObj);
+      const success = await changeModel(sessionId, modelObj);
+      if (success) {
+        trackModelChanged(modelObj.provider || '', modelObj.name);
+        if (currentModel && currentProvider) {
+          const current = (await window.electron.getSetting('recentModels')) ?? [];
+          await window.electron.setSetting(
+            'recentModels',
+            addToRecentModels(current, currentProvider, currentModel)
+          );
+        }
+        onModelSelected?.(modelObj.name, modelObj.provider || '');
+      }
+
       onClose();
     }
   };
@@ -105,32 +449,48 @@ export const SwitchModelModal = ({ sessionId, onClose, setView }: SwitchModelMod
     }
   }, [attemptedSubmit, validateForm]);
 
+  // Initialize predefined model selection from session/config model.
+  // Separate effect so it re-runs when currentModel loads asynchronously.
   useEffect(() => {
-    // Load predefined models if enabled
+    if (!usePredefinedModels || !currentModel) return;
+    const models = getPredefinedModelsFromEnv();
+    const matchingModel = models.find((m) => m.name === currentModel);
+    if (matchingModel) {
+      setSelectedPredefinedModel(matchingModel);
+      resolveSelectedModelReasoning(
+        matchingModel.provider,
+        matchingModel.name,
+        matchingModel.reasoning
+      );
+    }
+  }, [usePredefinedModels, currentModel, resolveSelectedModelReasoning]);
+
+  // For manual mode: one-time sync of provider/model when session data
+  // arrives after the modal has already mounted. Uses a ref so it only
+  // fires once and doesn't interfere with user-driven changes (e.g.
+  // switching provider clears model intentionally).
+  const manualSyncDone = useRef(false);
+  useEffect(() => {
+    if (usePredefinedModels || manualSyncDone.current) return;
+    if (initialProvider && initialProvider !== currentProvider) return;
+    if (currentModel && currentProvider) {
+      if (!provider) setProvider(currentProvider);
+      if (!model) setModel(currentModel);
+      manualSyncDone.current = true;
+    }
+  }, [currentModel, currentProvider, usePredefinedModels, provider, model, initialProvider]);
+
+  useEffect(() => {
     if (usePredefinedModels) {
       const models = getPredefinedModelsFromEnv();
       setPredefinedModels(models);
-
-      // Initialize selected predefined model with current model
-      (async () => {
-        try {
-          const currentModelName = (await read('GOOSE_MODEL', false)) as string;
-          const matchingModel = models.find((model) => model.name === currentModelName);
-          if (matchingModel) {
-            setSelectedPredefinedModel(matchingModel);
-          }
-        } catch (error) {
-          console.error('Failed to get current model for selection:', error);
-        }
-      })();
     }
 
-    // Load providers for manual model selection
     (async () => {
       try {
-        const providersResponse = await getProviders(false);
+        const providersResponse = await acpListProviderDetails();
         const activeProviders = providersResponse.filter((provider) => provider.is_configured);
-        // Create provider options and add "Use other provider" option
+        setActiveProvidersList(activeProviders);
         setProviderOptions([
           ...activeProviders.map(({ metadata, name }) => ({
             value: name,
@@ -138,104 +498,188 @@ export const SwitchModelModal = ({ sessionId, onClose, setView }: SwitchModelMod
           })),
           {
             value: 'configure_providers',
-            label: 'Use other provider',
+            label: intl.formatMessage(i18n.useOtherProvider),
           },
         ]);
-
-        setLoadingModels(true);
-
-        // Fetching models for all providers
-        const modelPromises = activeProviders.map(async (p) => {
-          const providerName = p.name;
-          try {
-            let models = await getProviderModels(providerName);
-            // Fallback to known_models if server returned none
-            if ((!models || models.length === 0) && p.metadata.known_models?.length) {
-              models = p.metadata.known_models.map((m) => m.name);
-            }
-            return { provider: p, models, error: null };
-          } catch (e: unknown) {
-            return {
-              provider: p,
-              models: null,
-              error: `Failed to fetch models for ${providerName}${e instanceof Error ? `: ${e.message}` : ''}`,
-            };
-          }
-        });
-        const results = await Promise.all(modelPromises);
-
-        // Process results and build grouped options
-        const groupedOptions: { options: { value: string; label: string; provider: string }[] }[] =
-          [];
-        const errors: string[] = [];
-
-        results.forEach(({ provider: p, models, error }) => {
-          if (error) {
-            errors.push(error);
-            // Fallback to metadata known_models on error
-            if (p.metadata.known_models && p.metadata.known_models.length > 0) {
-              groupedOptions.push({
-                options: p.metadata.known_models.map(({ name }) => ({
-                  value: name,
-                  label: name,
-                  provider: p.name,
-                })),
-              });
-            }
-          } else if (models && models.length > 0) {
-            groupedOptions.push({
-              options: models.map((m) => ({ value: m, label: m, provider: p.name })),
-            });
-          }
-        });
-
-        // Log errors if any providers failed (don't show to user)
-        if (errors.length > 0) {
-          console.error('Provider model fetch errors:', errors);
-        }
-
-        // Add the "Custom model" option to each provider group
-        groupedOptions.forEach((group) => {
-          const providerName = group.options[0]?.provider;
-          if (providerName && !providerName.startsWith('custom_')) {
-            group.options.push({
-              value: 'custom',
-              label: 'Use custom model',
-              provider: providerName,
-            });
-          }
-        });
-
-        setModelOptions(groupedOptions);
-        setOriginalModelOptions(groupedOptions);
       } catch (error: unknown) {
         console.error('Failed to query providers:', error);
-      } finally {
-        setLoadingModels(false);
       }
     })();
-  }, [getProviders, getProviderModels, usePredefinedModels, read]);
+  }, [usePredefinedModels, intl]);
 
-  // Filter model options based on selected provider
+  useEffect(() => {
+    if (!provider || usePredefinedModels) return;
+    if (fetchedProviders.current.has(provider)) {
+      setLoadingModels(false);
+      return;
+    }
+
+    const activeProvider = activeProvidersList.find((p) => p.name === provider);
+    if (!activeProvider) return;
+
+    let cancelled = false;
+
+    (async () => {
+      setLoadingModels(true);
+      try {
+        const results = await fetchModelsForProviders([activeProvider]);
+
+        if (cancelled) return;
+
+        const newGroupedOptions: {
+          options: (ModelOption & { providerType: ProviderType })[];
+        }[] = [];
+        const newErrors: Record<string, string> = {};
+        const newWarnings: Record<string, string> = {};
+
+        results.forEach(({ provider: p, models, error, warning }) => {
+          if (warning) {
+            newWarnings[p.name] = warning;
+          }
+          if (error) {
+            newErrors[p.name] = error;
+            return;
+          }
+
+          const modelList = models || [];
+
+          const options: {
+            value: string;
+            label: string;
+            provider: string;
+            providerType: ProviderType;
+            reasoning?: boolean;
+          }[] = modelList.map((m) => ({
+            value: m.name,
+            label: m.name,
+            provider: p.name,
+            providerType: p.provider_type,
+            reasoning: m.reasoning,
+          }));
+
+          if (p.provider_type !== 'Custom') {
+            options.push({
+              value: 'custom',
+              label: intl.formatMessage(i18n.enterModelNotListed),
+              provider: p.name,
+              providerType: p.provider_type,
+            });
+          }
+
+          if (options.length > 0) {
+            newGroupedOptions.push({ options });
+          }
+        });
+
+        setProviderErrors((prev) => {
+          const next = { ...prev, ...newErrors };
+          if (!newErrors[activeProvider.name]) delete next[activeProvider.name];
+          return next;
+        });
+        setProviderWarnings((prev) => {
+          const next = { ...prev, ...newWarnings };
+          if (!newWarnings[activeProvider.name]) delete next[activeProvider.name];
+          return next;
+        });
+
+        setModelOptions((prev) => [...prev, ...newGroupedOptions]);
+        setOriginalModelOptions((prev) => [...prev, ...newGroupedOptions]);
+        fetchedProviders.current.add(provider);
+      } catch (error: unknown) {
+        console.error(`Failed to fetch models for ${provider}:`, error);
+      } finally {
+        if (!cancelled) {
+          setLoadingModels(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      setLoadingModels(false);
+    };
+  }, [provider, activeProvidersList, usePredefinedModels, intl]);
+
   const filteredModelOptions = provider
     ? modelOptions.filter((group) => group.options[0]?.provider === provider)
     : [];
 
+  useEffect(() => {
+    // Don't auto-select if user explicitly cleared the model
+    if (!provider || loadingModels || model || isCustomModel || userClearedModel) return;
+
+    // Use saved model from provider config if available
+    const providerInfo = activeProvidersList.find((p) => p.name === provider);
+    if (providerInfo?.saved_model) {
+      setModel(providerInfo.saved_model);
+      return;
+    }
+
+    const providerModels = modelOptions
+      .filter((group) => group.options[0]?.provider === provider)
+      .flatMap((group) => group.options);
+
+    if (providerModels.length > 0) {
+      const preferredModel = findPreferredModel(providerModels);
+      if (preferredModel) {
+        setModel(preferredModel);
+      }
+    }
+  }, [
+    provider,
+    modelOptions,
+    loadingModels,
+    model,
+    isCustomModel,
+    userClearedModel,
+    activeProvidersList,
+  ]);
+
+  const handlePredefinedModelChange = (model: Model) => {
+    setSelectedPredefinedModel(model);
+    resolveSelectedModelReasoning(model.provider, model.name, model.reasoning);
+  };
+
   // Handle model selection change
   const handleModelChange = (newValue: unknown) => {
-    const selectedOption = newValue as { value: string; label: string; provider: string } | null;
+    const selectedOption = newValue as {
+      value: string;
+      label: string;
+      provider: string;
+      reasoning?: boolean;
+    } | null;
     if (selectedOption?.value === 'custom') {
       setIsCustomModel(true);
       setModel('');
+      setProvider(selectedOption.provider);
+      setSelectedModelReasoning(null);
+      setUserClearedModel(false);
+    } else if (selectedOption === null) {
+      // User cleared the selection
+      setIsCustomModel(false);
+      setModel('');
+      setSelectedModelReasoning(null);
+      setUserClearedModel(true);
     } else {
       setIsCustomModel(false);
       setModel(selectedOption?.value || '');
+      setProvider(selectedOption?.provider || '');
+      if (selectedOption?.provider && selectedOption.value) {
+        resolveSelectedModelReasoning(
+          selectedOption.provider,
+          selectedOption.value,
+          selectedOption.reasoning
+        );
+      } else {
+        setSelectedModelReasoning(selectedOption?.reasoning ?? null);
+      }
+      setUserClearedModel(false);
     }
   };
 
   // Store the original model options in state, initialized from modelOptions
   const [originalModelOptions, setOriginalModelOptions] =
-    useState<{ options: { value: string; label: string; provider: string }[] }[]>(modelOptions);
+    useState<{ options: ModelOption[] }[]>(modelOptions);
 
   const handleInputChange = (inputValue: string) => {
     if (!provider) return;
@@ -279,66 +723,69 @@ export const SwitchModelModal = ({ sessionId, onClose, setView }: SwitchModelMod
     }
   };
 
+  const thinkingEffortControl = showThinkingControl && (
+    <div className="mt-2">
+      <label className="text-sm text-textSubtle mb-1 block">
+        {intl.formatMessage(i18n.thinkingEffort)}
+      </label>
+      <Select
+        options={THINKING_EFFORT_OPTIONS}
+        value={THINKING_EFFORT_OPTIONS.find((o) => o.value === (thinkingEffort ?? 'off'))}
+        onChange={(newValue: unknown) => {
+          const option = newValue as { value: ThinkingEffort; label: string } | null;
+          setThinkingEffort(option?.value || 'off');
+        }}
+        placeholder={intl.formatMessage(i18n.selectEffortLevel)}
+      />
+    </div>
+  );
+
   return (
     <Dialog open={true} onOpenChange={handleClose}>
       <DialogContent className="sm:max-w-[500px]">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <ArrowLeftRight size={24} className="text-textStandard" />
-            Switch models
+            <Bot size={24} className="text-text-primary" />
+            {titleOverride || intl.formatMessage(i18n.title)}
           </DialogTitle>
-          <DialogDescription>
-            Configure your AI model providers by adding their API keys. Your keys are stored
-            securely and encrypted locally.
-          </DialogDescription>
+          <DialogDescription>{intl.formatMessage(i18n.description)}</DialogDescription>
         </DialogHeader>
 
         <div className="flex flex-col gap-4 py-4">
-          <div>
-            <a
-              href={QUICKSTART_GUIDE_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex items-center text-textStandard font-medium text-sm"
-            >
-              <ExternalLink size={16} className="mr-1" />
-              View quick start guide
-            </a>
-          </div>
-
           {usePredefinedModels ? (
-            /* Predefined Models Section */
             <div className="w-full flex flex-col gap-4">
               <div className="flex justify-between items-center">
-                <label className="text-sm font-medium text-textStandard">Choose a model:</label>
+                <label className="text-sm font-medium text-text-primary">
+                  {intl.formatMessage(i18n.chooseModel)}
+                </label>
               </div>
 
               <div className="space-y-2 max-h-64 overflow-y-auto">
                 {predefinedModels.map((model) => (
                   <div key={model.id || model.name} className="group hover:cursor-pointer text-sm">
                     <div
-                      className={`flex items-center justify-between text-text-default py-2 px-2 ${
+                      className={`flex items-center justify-between text-text-primary py-2 px-2 ${
                         selectedPredefinedModel?.name === model.name
-                          ? 'bg-background-muted'
-                          : 'bg-background-default hover:bg-background-muted'
+                          ? 'bg-background-secondary'
+                          : 'bg-background-primary hover:bg-background-secondary'
                       } rounded-lg transition-all`}
-                      onClick={() => setSelectedPredefinedModel(model)}
+                      onClick={() => handlePredefinedModelChange(model)}
                     >
                       <div className="flex-1">
                         <div className="flex items-center justify-between">
-                          <span className="text-text-default font-medium">
+                          <span className="text-text-primary font-medium">
                             {model.alias || model.name}
                           </span>
                           {model.alias?.includes('recommended') && (
-                            <span className="text-xs bg-background-muted text-textStandard px-2 py-1 rounded-full border border-borderSubtle ml-2">
-                              Recommended
+                            <span className="text-xs bg-background-secondary text-text-primary px-2 py-1 rounded-full border border-border-primary ml-2">
+                              {intl.formatMessage(i18n.recommended)}
                             </span>
                           )}
                         </div>
                         <div className="flex items-center gap-2 mt-[2px]">
-                          <span className="text-xs text-text-muted">{model.subtext}</span>
-                          <span className="text-xs text-text-muted">•</span>
-                          <span className="text-xs text-text-muted">{model.provider}</span>
+                          <span className="text-xs text-text-secondary">{model.subtext}</span>
+                          <span className="text-xs text-text-secondary">•</span>
+                          <span className="text-xs text-text-secondary">{model.provider}</span>
                         </div>
                       </div>
 
@@ -348,14 +795,14 @@ export const SwitchModelModal = ({ sessionId, onClose, setView }: SwitchModelMod
                           name="predefined-model"
                           value={model.name}
                           checked={selectedPredefinedModel?.name === model.name}
-                          onChange={() => setSelectedPredefinedModel(model)}
+                          onChange={() => handlePredefinedModelChange(model)}
                           className="peer sr-only"
                         />
                         <div
-                          className="h-4 w-4 rounded-full border border-border-default 
+                          className="h-4 w-4 rounded-full border border-border-primary
                                 peer-checked:border-[6px] peer-checked:border-black dark:peer-checked:border-white
                                 peer-checked:bg-white dark:peer-checked:bg-black
-                                transition-all duration-200 ease-in-out group-hover:border-border-default"
+                                transition-all duration-200 ease-in-out group-hover:border-border-primary"
                         ></div>
                       </div>
                     </div>
@@ -366,6 +813,8 @@ export const SwitchModelModal = ({ sessionId, onClose, setView }: SwitchModelMod
               {attemptedSubmit && validationErrors.model && (
                 <div className="text-red-500 text-sm mt-1">{validationErrors.model}</div>
               )}
+
+              {thinkingEffortControl}
             </div>
           ) : (
             /* Manual Provider/Model Selection */
@@ -384,9 +833,10 @@ export const SwitchModelModal = ({ sessionId, onClose, setView }: SwitchModelMod
                       setProvider(option?.value || null);
                       setModel('');
                       setIsCustomModel(false);
+                      setUserClearedModel(false);
                     }
                   }}
-                  placeholder="Provider, type to search"
+                  placeholder={intl.formatMessage(i18n.providerPlaceholder)}
                   isClearable
                 />
                 {attemptedSubmit && validationErrors.provider && (
@@ -396,51 +846,118 @@ export const SwitchModelModal = ({ sessionId, onClose, setView }: SwitchModelMod
 
               {provider && (
                 <>
-                  {!isCustomModel ? (
+                  {provider === 'local' &&
+                  !loadingModels &&
+                  filteredModelOptions.flatMap((g) => g.options).filter((o) => o.value !== 'custom')
+                    .length === 0 ? (
+                    /* Show special UI for local provider when no models are downloaded */
+                    <div className="rounded-md bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 p-4">
+                      <div className="flex flex-col gap-3">
+                        <div>
+                          <h3 className="text-sm font-medium text-blue-800 dark:text-blue-200">
+                            {intl.formatMessage(i18n.localModelsTitle)}
+                          </h3>
+                          <div className="mt-1 text-sm text-blue-700 dark:text-blue-300">
+                            {intl.formatMessage(i18n.localModelsDescription)}
+                          </div>
+                        </div>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            setView('settings');
+                            onClose();
+                          }}
+                          className="self-start border-blue-300 dark:border-blue-700 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/40"
+                        >
+                          {intl.formatMessage(i18n.goToSettings)}
+                        </Button>
+                      </div>
+                    </div>
+                  ) : providerErrors[provider] ? (
+                    /* Show error with custom model input so users aren't stuck */
+                    <div className="flex flex-col gap-2">
+                      <div className="rounded-md bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 p-3">
+                        <div className="flex items-start">
+                          <div className="flex-1">
+                            <h3 className="text-sm font-medium text-yellow-800 dark:text-yellow-200">
+                              {intl.formatMessage(i18n.couldNotContactProvider)}
+                            </h3>
+                            <div className="mt-1 text-sm text-yellow-700 dark:text-yellow-300">
+                              {providerErrors[provider]}
+                            </div>
+                            <div className="mt-2 text-xs text-yellow-600 dark:text-yellow-400">
+                              {intl.formatMessage(i18n.checkProviderConfig)}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                      <label className="text-sm text-text-secondary">
+                        {intl.formatMessage(i18n.customModelName)}
+                      </label>
+                      <Input
+                        className="border-2 px-4 py-5"
+                        placeholder={intl.formatMessage(i18n.typeModelName)}
+                        onChange={(event) => setModel(event.target.value)}
+                        value={model}
+                      />
+                      {attemptedSubmit && validationErrors.model && (
+                        <div className="text-red-500 text-sm mt-1">{validationErrors.model}</div>
+                      )}
+                    </div>
+                  ) : !isCustomModel ? (
                     <div>
                       <Select
                         options={
                           loadingModels
-                            ? [
-                                {
-                                  options: [
-                                    {
-                                      value: '__loading__',
-                                      label: 'Loading models…',
-                                      provider: provider || '',
-                                      isDisabled: true,
-                                    },
-                                  ],
-                                },
-                              ]
+                            ? []
                             : filteredModelOptions.length > 0
                               ? filteredModelOptions
                               : []
                         }
                         onChange={handleModelChange}
-                        onInputChange={handleInputChange} // Added for input handling
-                        value={model ? { value: model, label: model } : null}
-                        placeholder="Select a model, type to search"
+                        onInputChange={handleInputChange}
+                        value={
+                          loadingModels
+                            ? {
+                                value: '',
+                                label: intl.formatMessage(i18n.loadingModels),
+                                isDisabled: true,
+                              }
+                            : selectedModelOption(filteredModelOptions, model)
+                        }
+                        placeholder={intl.formatMessage(i18n.selectModelPlaceholder)}
+                        isClearable
+                        isDisabled={loadingModels}
                       />
 
                       {attemptedSubmit && validationErrors.model && (
                         <div className="text-red-500 text-sm mt-1">{validationErrors.model}</div>
                       )}
+                      {provider && providerWarnings[provider] && (
+                        <div className="rounded-md bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 p-3 mt-2">
+                          <div className="text-sm text-yellow-700 dark:text-yellow-300">
+                            {providerWarnings[provider]}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <div className="flex flex-col gap-2">
                       <div className="flex justify-between">
-                        <label className="text-sm text-textSubtle">Custom model name</label>
+                        <label className="text-sm text-text-secondary">
+                          {intl.formatMessage(i18n.customModelName)}
+                        </label>
                         <button
                           onClick={() => setIsCustomModel(false)}
-                          className="text-sm text-textSubtle"
+                          className="text-sm text-text-secondary"
                         >
-                          Back to model list
+                          {intl.formatMessage(i18n.backToModelList)}
                         </button>
                       </div>
                       <Input
                         className="border-2 px-4 py-5"
-                        placeholder="Type model name here"
+                        placeholder={intl.formatMessage(i18n.typeModelName)}
                         onChange={(event) => setModel(event.target.value)}
                         value={model}
                       />
@@ -449,19 +966,32 @@ export const SwitchModelModal = ({ sessionId, onClose, setView }: SwitchModelMod
                       )}
                     </div>
                   )}
+
+                  {thinkingEffortControl}
                 </>
               )}
             </div>
           )}
         </div>
 
-        <DialogFooter className="pt-2">
-          <Button variant="outline" onClick={handleClose} type="button">
-            Cancel
-          </Button>
-          <Button onClick={handleSubmit} disabled={!isValid}>
-            Select model
-          </Button>
+        <DialogFooter className="pt-4 flex-col sm:flex-row gap-3">
+          <a
+            href={QUICKSTART_GUIDE_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center text-text-secondary hover:text-text-primary text-sm mr-auto"
+          >
+            <ExternalLink size={14} className="mr-1" />
+            {intl.formatMessage(i18n.quickStartGuide)}
+          </a>
+          <div className="flex gap-2">
+            <Button variant="outline" onClick={handleClose} type="button">
+              {intl.formatMessage(i18n.cancel)}
+            </Button>
+            <Button onClick={handleSubmit} disabled={!isValid}>
+              {intl.formatMessage(i18n.selectModelButton)}
+            </Button>
+          </div>
         </DialogFooter>
       </DialogContent>
     </Dialog>

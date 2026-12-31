@@ -5,6 +5,14 @@ import { ANNOUNCEMENTS_ENABLED } from '../updates';
 import packageJson from '../../package.json';
 import { getAnnouncementContent } from '../../announcements/content';
 import { Button } from './ui/button';
+import { defineMessages, useIntl } from '../i18n';
+
+const i18n = defineMessages({
+  gotIt: {
+    id: 'announcementModal.gotIt',
+    defaultMessage: 'Got it!',
+  },
+});
 
 interface AnnouncementMeta {
   id: string;
@@ -33,6 +41,7 @@ function compareVersions(a: string, b: string): number {
 }
 
 export default function AnnouncementModal() {
+  const intl = useIntl();
   const [showAnnouncementModal, setShowAnnouncementModal] = useState(false);
   const [combinedAnnouncementContent, setCombinedAnnouncementContent] = useState<string | null>(
     null
@@ -63,9 +72,7 @@ export default function AnnouncementModal() {
         });
 
         // Get list of seen announcement IDs
-        const seenAnnouncementIds = JSON.parse(
-          localStorage.getItem('seenAnnouncementIds') || '[]'
-        ) as string[];
+        const seenAnnouncementIds = await window.electron.getSetting('seenAnnouncementIds');
 
         // Find ALL unseen announcements (in order)
         const unseenAnnouncementsList = applicableAnnouncements.filter(
@@ -94,20 +101,18 @@ export default function AnnouncementModal() {
           }
         }
       } catch (error) {
-        console.log('No announcements found or failed to load:', error);
+        console.warn('No announcements found or failed to load:', error);
       }
     };
 
     loadAnnouncements();
   }, []);
 
-  const handleCloseAnnouncement = () => {
+  const handleCloseAnnouncement = async () => {
     if (unseenAnnouncements.length === 0) return;
 
     // Get existing seen announcement IDs
-    const seenAnnouncementIds = JSON.parse(
-      localStorage.getItem('seenAnnouncementIds') || '[]'
-    ) as string[];
+    const seenAnnouncementIds = await window.electron.getSetting('seenAnnouncementIds');
 
     // Add all unseen announcement IDs to the seen list
     const newSeenIds = [...seenAnnouncementIds];
@@ -117,7 +122,7 @@ export default function AnnouncementModal() {
       }
     });
 
-    localStorage.setItem('seenAnnouncementIds', JSON.stringify(newSeenIds));
+    await window.electron.setSetting('seenAnnouncementIds', newSeenIds);
     setShowAnnouncementModal(false);
   };
 
@@ -139,9 +144,9 @@ export default function AnnouncementModal() {
           <Button
             variant="ghost"
             onClick={handleCloseAnnouncement}
-            className="w-full h-[60px] rounded-none border-b border-borderSubtle bg-transparent hover:bg-bgSubtle text-textProminent font-medium text-md"
+            className="w-full h-[60px] rounded-none border-b border-border-primary bg-transparent hover:bg-background-secondary text-text-primary font-medium text-md"
           >
-            Got it!
+            {intl.formatMessage(i18n.gotIt)}
           </Button>
         </div>
       }

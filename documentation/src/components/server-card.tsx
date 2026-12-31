@@ -80,12 +80,12 @@ export function ServerCard({ server }: { server: MCPServer }) {
                     style={{ fontSize: "12px" }}
                     className="text-textSubtle leading-normal"
                   >
-                    Can be enabled on the Extensions page in Goose
+                    Can be enabled on the Extensions page in goose
                   </span>
                   </div>
                 )}
 
-                {!server.is_builtin && (
+                {!server.is_builtin && (server.show_install_command !== false) && (
                   <>
                   <button
                     onClick={() => setIsCommandVisible(!isCommandVisible)}
@@ -128,7 +128,7 @@ export function ServerCard({ server }: { server: MCPServer }) {
                   onClick={(e) => e.stopPropagation()}
                 >
                   <Star className="h-4 w-4" />
-                  <span>{formatStarCount(githubStars)} on Github</span>
+                  <span>{formatStarCount(githubStars)} on GitHub</span>
                 </Link>
                 )}
               <div className="card-action">
@@ -139,7 +139,7 @@ export function ServerCard({ server }: { server: MCPServer }) {
                   >
                     Built-in
                   </div>
-                ) : (
+                ) : server.show_install_link !== false ? (
                   <a
                     href={getGooseInstallLink(server)}
                     target="_blank"
@@ -149,6 +149,16 @@ export function ServerCard({ server }: { server: MCPServer }) {
                     <span>Install</span>
                     <Download className="h-4 w-4" />
                   </a>
+                ) : (
+                  <div
+                    className="manual-setup-badge"
+                    title={
+                      server.installation_notes ||
+                      "This extension requires manual setup. See details for instructions."
+                    }
+                  >
+                    Manual setup
+                  </div>
                 )}
               </div>
             </div>

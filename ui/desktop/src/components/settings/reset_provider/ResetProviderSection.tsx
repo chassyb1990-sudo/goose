@@ -1,21 +1,31 @@
 import { Button } from '../../ui/button';
 import { RefreshCw } from 'lucide-react';
-import { useConfig } from '../../ConfigContext';
+import { acpClearDefaults } from '../../../acp/providers';
 import { View, ViewOptions } from '../../../utils/navigationUtils';
+import { defineMessages, useIntl } from '../../../i18n';
+
+const i18n = defineMessages({
+  resetButton: {
+    id: 'resetProviderSection.resetButton',
+    defaultMessage: 'Reset Provider and Model',
+  },
+  resetDescription: {
+    id: 'resetProviderSection.resetDescription',
+    defaultMessage: "This will clear your selected model and provider settings. If no defaults are available, you'll be taken to the welcome screen to set them up again.",
+  },
+});
 
 interface ResetProviderSectionProps {
   setView: (view: View, viewOptions?: ViewOptions) => void;
 }
 
 export default function ResetProviderSection(_props: ResetProviderSectionProps) {
-  const { remove } = useConfig();
+  const intl = useIntl();
 
   const handleResetProvider = async () => {
     try {
-      await remove('GOOSE_PROVIDER', false);
-      await remove('GOOSE_MODEL', false);
+      await acpClearDefaults();
 
-      // Refresh the page to trigger the ProviderGuard check
       window.location.reload();
     } catch (error) {
       console.error('Failed to reset provider and model:', error);
@@ -30,11 +40,10 @@ export default function ResetProviderSection(_props: ResetProviderSectionProps) 
         className="flex items-center justify-center gap-2"
       >
         <RefreshCw className="h-4 w-4" />
-        Reset Provider and Model
+        {intl.formatMessage(i18n.resetButton)}
       </Button>
-      <p className="text-xs text-textSubtle mt-2">
-        This will clear your selected model and provider settings. If no defaults are available,
-        you'll be taken to the welcome screen to set them up again.
+      <p className="text-xs text-text-secondary mt-2">
+        {intl.formatMessage(i18n.resetDescription)}
       </p>
     </div>
   );

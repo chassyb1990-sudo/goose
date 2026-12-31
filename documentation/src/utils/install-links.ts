@@ -3,7 +3,7 @@ import type { MCPServer } from "../types/server";
 export function getGooseInstallLink(server: MCPServer): string {
   if (server.is_builtin) {
     const queryParams = [
-      'cmd=goosed',
+      'cmd=goose',
       'arg=mcp',
       `arg=${encodeURIComponent(server.id)}`,
       `description=${encodeURIComponent(server.id)}`
@@ -24,6 +24,11 @@ export function getGooseInstallLink(server: MCPServer): string {
         .filter((env) => env.required)
         .map(
           (env) => `env=${encodeURIComponent(`${env.name}=${env.description}`)}`
+        ),
+      ...(server.headers || [])
+        .filter((header) => header.required)
+        .map(
+          (header) => `header=${encodeURIComponent(`${header.name}=${header.description}`)}`
         ),
     ].join("&");
   

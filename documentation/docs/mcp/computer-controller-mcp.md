@@ -1,6 +1,6 @@
 ---
 title: Computer Controller Extension
-description: Use Computer Controller MCP Server as a Goose Extension
+description: Use Computer Controller MCP Server as a goose Extension
 ---
 
 import Tabs from '@theme/Tabs';
@@ -10,104 +10,58 @@ import GooseBuiltinInstaller from '@site/src/components/GooseBuiltinInstaller';
 
 <YouTubeShortEmbed videoUrl="https://www.youtube.com/embed/EuMzToNOQtw" />
 
-The Computer Controller extension helps automate everyday computer tasks and web interactions such as searching the web, controlling system settings, processing data files, and controlling applications without needing to know how to code.
+The Computer Controller extension helps automate everyday computer tasks such as controlling applications and system settings (macOS UI automation via the Peekaboo CLI) and processing documents (PDF, Word, Excel) without needing to know how to code.
 
-This tutorial covers enabling and using the Computer Controller MCP Server, which is a built-in Goose extension.
+This tutorial covers enabling and using the Computer Controller MCP Server, which is a built-in goose extension.
 
 :::tip
-Let Goose complete its tasks without interruption - avoid using your mouse or keyboard until it's done.
+Let goose complete its tasks without interruption - avoid using your mouse or keyboard until it's done.
 :::
 
 ## Configuration
 
 <Tabs groupId="interface">
-  <TabItem value="ui" label="Goose Desktop" default>
+  <TabItem value="ui" label="goose Desktop" default>
   <GooseBuiltinInstaller
     extensionName="Computer Controller"
     description="Automate everyday computer tasks and web interactions"
   />
   </TabItem>
-  <TabItem value="cli" label="Goose CLI">
+  <TabItem value="cli" label="goose CLI">
 
   1. Run the `configure` command:
   ```sh
   goose configure
   ```
 
-  2. Choose to add a `Built-in Extension`
+  2. Choose to `Toggle Extensions`
   ```sh
   ┌   goose-configure 
   │
   ◇  What would you like to configure?
-  │  Add Extension (Connect to a new extension) 
+  │  Toggle Extensions 
   │
-  ◆  What type of extension would you like to add?
+  ◆  Enable extensions: (use "space" to toggle and "enter" to submit)
   // highlight-start    
-  │  ● Built-in Extension (Use an extension that comes with Goose)
-  // highlight-end  
-  │  ○ Command-line Extension 
-  │  ○ Remote Extension (SSE) 
-  │  ○ Remote Extension (Streaming HTTP) 
-  └  
-  ```
-
-  3. Select the `Computer Controller` extension
-  ```sh
-  ┌   goose-configure 
-  │
-  ◇  What would you like to configure?
-  │  Add Extension (Connect to a new extension) 
-  │
-  ◇  What type of extension would you like to add?
-  │  Built-in Extension 
-  │
-  ◆  Which built-in extension would you like to enable?
-  │  ○ Developer Tools 
-  // highlight-start
-  │  ● Computer Controller 
+  │  ● computercontroller
   // highlight-end
-  │  ○ Memory 
-  |  ○ JetBrains
-  └  Enabled Computer Controller extension
+  |
+  └  Extension settings updated successfully
   ```
-
-  4. Enter the number of seconds Goose should wait for actions to complete before timing out. Default is 300s
-  ```sh
-  ┌   goose-configure 
-  │
-  ◇  What would you like to configure?
-  │  Add Extension (Connect to a new extension) 
-  │
-  ◇  What type of extension would you like to add?
-  │  Built-in Extension 
-  │
-  ◆  Which built-in extension would you like to enable?
-  │  Computer Controller 
-  │  
-  // highlight-start
-  ◆  Please set the timeout for this tool (in secs):
-  │  300
-  // highlight-end  
-  └  Enabled Computer Controller extension
-  ```  
   </TabItem>
 </Tabs>
 
 ## Example Usage
 
-In this example, I'll show you how Goose can multitask, handling everything from system controls and music playback to web research and data organization.
-
-:::info LLM
-Anthropic's Claude 4 Sonnet was used for this task.
-:::
+In this example, I'll show you how goose can multitask, handling everything from system controls and music playback to web research and data organization.
 
 <Tabs groupId="interface">
-  <TabItem value="ui" label="Goose Desktop" default>
-   1. Open a new session in Goose Desktop
+  <TabItem value="ui" label="goose Desktop" default>
+   1. Open a new session in goose Desktop
   </TabItem>
-  <TabItem value="cli" label="Goose CLI">
+  <TabItem value="cli" label="goose CLI">
 
-  1. Open a terminal and start a new Goose session:
+  1. Open a terminal and start a new goose session:
 
   ```sh
   goose session
@@ -116,9 +70,9 @@ Anthropic's Claude 4 Sonnet was used for this task.
   </TabItem>
 </Tabs>
 
-### Goose Prompt
+### goose Prompt
 ```
-Goose, I need to decompress while researching AI models for tomorrow's meeting. Can you create a relaxing environment and help me research?
+goose, I need to decompress while researching AI models for tomorrow's meeting. Can you create a relaxing environment and help me research?
 
 1. Play classical music in Safari
 2. Dim screen brightness (2 levels)
@@ -131,49 +85,35 @@ Goose, I need to decompress while researching AI models for tomorrow's meeting. 
 6. Reset brightness and close Safari
 ```
 
-### Goose Output
+### goose Output
 ```md
 I'll help you create a relaxing research environment and gather information about AI models. I'll break this down into steps:
 
 1. First, let's set up the relaxing environment with classical music and dimmed screen:
 
 ─── computer_control | computercontroller ──────────────────────────
-script: ...
+command: app launch Safari --open https://www.youtube.com/results?search_query=classical+music
 
 
 
-2. Now, let's research the AI models. I'll use web search and scraping to gather
- information from official sources:
+2. Now, let's research the AI models. I'll gather information from official sources:
 
-─── web_search | computercontroller ──────────────────────────
-query: Claude
-
-
-
-
-─── web_search | computercontroller ──────────────────────────
-query: GPT4
-
-
-
-
-─── web_search | computercontroller ──────────────────────────
-query: Gemini
+─── shell | developer ──────────────────────────
+command: ...
 
 
 
 3. Let's create the CSV file with the collected information:
 
-─── automation_script | computercontroller ──────────────────────────
-language: shell
-script: ...
+─── shell | developer ──────────────────────────
+command: ...
 
 
 
 4. Now, let's open the CSV file in Numbers and reset the environment:
 
 ─── computer_control | computercontroller ──────────────────────────
-script: ...
+command: open ~/Desktop/ai-models-comparison.csv --app Numbers
 
 I've completed all the requested tasks:
 1. ✅ Played classical music in Safari

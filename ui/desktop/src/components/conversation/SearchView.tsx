@@ -1,8 +1,7 @@
 import React, { useState, useEffect, PropsWithChildren, useCallback, useRef } from 'react';
 import SearchBar from './SearchBar';
 import { SearchHighlighter } from '../../utils/searchHighlighter';
-import { debounce } from 'lodash';
-import '../../styles/search.css';
+import debounce from 'lodash/debounce';
 
 /**
  * Props for the SearchView component
@@ -19,6 +18,15 @@ interface SearchViewProps {
     count: number;
     currentIndex: number;
   } | null;
+  /** Placeholder text for the search input */
+  placeholder?: string;
+  /** Show the case-sensitivity toggle (default: true). */
+  showCaseSensitive?: boolean;
+  /** Show the previous/next match navigation arrows (default: true). */
+  showNavigation?: boolean;
+  /** Highlight matches in the content via the find-in-page highlighter (default: true).
+   * Set false when the search acts as a list filter, so the term only drives onSearch. */
+  highlightMatches?: boolean;
 }
 
 interface SearchContainerElement extends HTMLDivElement {
@@ -36,6 +44,10 @@ export const SearchView: React.FC<PropsWithChildren<SearchViewProps>> = ({
   onSearch,
   onNavigate,
   searchResults,
+  placeholder,
+  showCaseSensitive = true,
+  showNavigation = true,
+  highlightMatches = true,
 }) => {
   const [isSearchVisible, setIsSearchVisible] = useState(false);
   const [initialSearchTerm, setInitialSearchTerm] = useState('');
@@ -110,6 +122,12 @@ export const SearchView: React.FC<PropsWithChildren<SearchViewProps>> = ({
       // Call the onSearch callback if provided
       onSearch?.(term, caseSensitive);
 
+      // When highlighting is disabled (search acts as a list filter), the term only drives
+      // onSearch — skip all find-in-page highlighter machinery.
+      if (!highlightMatches) {
+        return;
+      }
+
       // If empty, clear everything and return
       if (!term) {
         setInternalSearchResults(null);
@@ -153,7 +171,7 @@ export const SearchView: React.FC<PropsWithChildren<SearchViewProps>> = ({
 
       debouncedHighlight(term, caseSensitive, highlighterRef.current);
     },
-    [debouncedHighlight, onSearch]
+    [debouncedHighlight, onSearch, highlightMatches]
   );
 
   /**
@@ -343,16 +361,19 @@ export const SearchView: React.FC<PropsWithChildren<SearchViewProps>> = ({
 
   // Listen for Find menu commands
   useEffect(() => {
-    window.electron.on('find-command', handleFindCommand);
-    window.electron.on('find-next', handleFindNext);
-    window.electron.on('find-previous', handleFindPrevious);
-    window.electron.on('use-selection-find', handleUseSelectionFind);
+    const unsubscribeFind = window.electron.on('find-command', handleFindCommand);
+    const unsubscribeNext = window.electron.on('find-next', handleFindNext);
+    const unsubscribePrevious = window.electron.on('find-previous', handleFindPrevious);
+    const unsubscribeSelectionFind = window.electron.on(
+      'use-selection-find',
+      handleUseSelectionFind
+    );
 
     return () => {
-      window.electron.off('find-command', handleFindCommand);
-      window.electron.off('find-next', handleFindNext);
-      window.electron.off('find-previous', handleFindPrevious);
-      window.electron.off('use-selection-find', handleUseSelectionFind);
+      unsubscribeFind();
+      unsubscribeNext();
+      unsubscribePrevious();
+      unsubscribeSelectionFind();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []); // Empty dependency array - handlers are stable due to useCallback and useRef
@@ -376,6 +397,9 @@ export const SearchView: React.FC<PropsWithChildren<SearchViewProps>> = ({
           searchResults={searchResults || internalSearchResults || undefined}
           inputRef={searchInputRef}
           initialSearchTerm={initialSearchTerm}
+          placeholder={placeholder}
+          showCaseSensitive={showCaseSensitive}
+          showNavigation={showNavigation}
         />
       )}
       {children}

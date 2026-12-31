@@ -34,7 +34,7 @@ fn test_format_result_data_for_display() {
     assert_eq!(format_result_data_for_display(&json!(true)), "true");
     assert_eq!(format_result_data_for_display(&json!(false)), "false");
     assert_eq!(format_result_data_for_display(&json!(42)), "42");
-    assert_eq!(format_result_data_for_display(&json!(3.14)), "3.14");
+    assert_eq!(format_result_data_for_display(&json!(3.41)), "3.41");
     assert_eq!(format_result_data_for_display(&json!(null)), "null");
 
     let partial_obj = json!({
@@ -145,7 +145,7 @@ fn test_format_tasks_update_from_event() {
 
     let result2 = format_tasks_update_from_event(&event);
     assert!(!result2.contains("🎯 Task Execution Dashboard"));
-    assert!(result2.contains(MOVE_TO_PROGRESS_LINE));
+    assert!(result2.contains("📊 Progress:"));
 }
 
 #[test]

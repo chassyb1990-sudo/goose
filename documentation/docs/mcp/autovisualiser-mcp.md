@@ -1,6 +1,6 @@
 ---
 title: Auto Visualiser Extension
-description: Add automatic data visualization to Goose
+description: Add automatic data visualization to goose
 ---
 
 import Tabs from '@theme/Tabs';
@@ -11,7 +11,7 @@ import ImageCarousel from '@site/src/components/ImageCarousel';
 
 <YouTubeShortEmbed videoUrl="https://www.youtube.com/embed/txh6DlzPwNo" />
 
-The Auto Visualiser extension enables Goose to automatically generate interactive data visualizations directly in your conversation. This built-in extension leverages MCP-UI to create charts, graphs, maps, and other visual representations of your data without requiring manual requests.
+The Auto Visualiser extension enables goose to automatically generate interactive data visualizations directly in your conversation. This built-in extension uses MCP Apps to render charts, graphs, maps, and diagrams inline in goose Desktop.
 
 This guide will cover enabling and using the Auto Visualiser MCP Server.
 
@@ -19,13 +19,13 @@ This guide will cover enabling and using the Auto Visualiser MCP Server.
 
 
 <Tabs groupId="interface">
-  <TabItem value="ui" label="Goose Desktop" default>
+  <TabItem value="ui" label="goose Desktop" default>
   <GooseBuiltinInstaller
     extensionName="Auto Visualiser"
     description="Automatically generate interactive data visualizations"
   />
   </TabItem>
-  <TabItem value="cli" label="Goose CLI">
+  <TabItem value="cli" label="goose CLI">
 
   1. Run the `configure` command:
   ```sh
@@ -49,9 +49,13 @@ This guide will cover enabling and using the Auto Visualiser MCP Server.
 </Tabs>
 
 
+:::info
+Auto Visualiser now uses [MCP Apps](/docs/tutorials/building-mcp-apps), which means visualizations can render inline in chat and expand into fullscreen or picture-in-picture modes in goose Desktop.
+:::
+
 ## Visualization Types
 
-The Auto Visualiser is a powerful extension that integrates with Goose's MCP-UI system to automatically detect when data would benefit from visualization and render interactive visual components. It analyzes data patterns in your conversations and suggests the most appropriate visualization type.
+The Auto Visualiser automatically detects when data would benefit from visualization and chooses the most appropriate chart or diagram type. It renders those visualizations as interactive MCP Apps inside goose Desktop.
 
 | Chart Type | Description | Detected When Prompt Implies |
 |------------|-------------|------------------------------|
@@ -61,6 +65,7 @@ The Auto Visualiser is a powerful extension that integrates with Goose's MCP-UI 
 | **Treemap Visualizations** | Hierarchical data with proportional area representation | Hierarchical data <br/>(nested categories, organizational structures) |
 | **Chord Diagrams** | Relationship and flow visualization between entities | Relationship matrices <br/>(network connections, cross-references) |
 | **Interactive Maps** | Geographic data visualization with location markers using Leaflet | Geographic information <br/>(location data, coordinates, addresses) |
+| **Mermaid Diagrams** | Flowcharts, sequence diagrams, Gantt charts, and other diagram types using Mermaid syntax | Diagram creation <br/>(flowcharts, sequence diagrams, architecture diagrams) |
 | **Line/Bar/Scatter Charts** | Traditional chart types for data analysis | Time series data <br/>(historical data, trends over time) |
 
 ### Example Visualizations
@@ -77,20 +82,31 @@ The Auto Visualiser is a powerful extension that integrates with Goose's MCP-UI 
 
 ### Features
 
-- **Automatic Detection**: Goose intelligently chooses the best visualization type for your data
+- **Automatic Detection**: goose intelligently chooses the best visualization type for your data
 - **Interactive Components**: All visualizations are interactive with hover effects, zooming, and drilling capabilities
-- **MCP-UI Integration**: Leverages the emerging MCP-UI standard for seamless rendering
+- **MCP Apps Rendering**: Visualizations render as MCP Apps directly in goose Desktop
+- **Multiple Display Modes**: Visualizations can appear inline and expand into fullscreen or picture-in-picture modes
 - **Multiple Chart Support**: Can render multiple visualizations in a single response
 - **Customizable Styling**: Supports custom colors, labels, and formatting options
 - **Export Capability**: Visualizations can be saved as HTML files for sharing
 
+## How It Works
+
+When goose decides that your data should be visualized, the Auto Visualiser extension returns an MCP App for the selected chart type. goose Desktop then renders that app directly in the conversation.
+
+Depending on the visualization, you can:
+
+- View it inline in the chat
+- Expand it to fullscreen for a larger workspace
+- Move it into picture-in-picture mode while continuing your conversation
+
 
 ## Example Usage
 
-In this example, I'll have Goose analyze some sales data and automatically visualize it using the Auto Visualiser extension.
+In this example, I'll have goose analyze some sales data and automatically visualize it using the Auto Visualiser extension.
 
 
-### Goose Prompt
+### goose Prompt
 ```
 I have quarterly sales data for different product categories. Can you help me understand:
 1. The hierarchical breakdown of revenue across our nested product categories
@@ -103,7 +119,7 @@ Here's the data:
 - Home & Garden: Q1: $80k, Q2: $95k, Q3: $110k, Q4: $125k
 ```
 
-### Goose Output
+### goose Output
 
 :::note Desktop
 
@@ -156,7 +172,8 @@ Would you like me to create additional visualizations or dive deeper into any sp
 
 - **Visualization not appearing**: Ensure the Auto Visualiser extension is enabled and your data follows the expected format.
 
+- **Visualization opens but does not fit well inline**: Try fullscreen mode in goose Desktop for more space.
+
 - **Data format errors**: Check that your data structure matches the required schema for the visualization type. The extension provides detailed error messages to guide you.
 
 - **Performance with large datasets**: For very large datasets, consider aggregating or sampling your data before visualization.
-

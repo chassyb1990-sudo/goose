@@ -2,6 +2,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use std::collections::HashMap;
 
+use crate::config::GooseMode;
 use crate::conversation::message::{Message, ToolRequest};
 use crate::permission::permission_inspector::PermissionInspector;
 use crate::permission::permission_judge::PermissionCheckResult;
@@ -37,8 +38,10 @@ pub trait ToolInspector: Send + Sync {
     /// Inspect tool requests and return results
     async fn inspect(
         &self,
+        session_id: &str,
         tool_requests: &[ToolRequest],
         messages: &[Message],
+        goose_mode: GooseMode,
     ) -> Result<Vec<InspectionResult>>;
 
     /// Whether this inspector is enabled
@@ -71,8 +74,10 @@ impl ToolInspectionManager {
     /// Run all inspectors on the tool requests
     pub async fn inspect_tools(
         &self,
+        session_id: &str,
         tool_requests: &[ToolRequest],
         messages: &[Message],
+        goose_mode: GooseMode,
     ) -> Result<Vec<InspectionResult>> {
         let mut all_results = Vec::new();
 
@@ -87,7 +92,10 @@ impl ToolInspectionManager {
                 "Running tool inspector"
             );
 
-            match inspector.inspect(tool_requests, messages).await {
+            match inspector
+                .inspect(session_id, tool_requests, messages, goose_mode)
+                .await
+            {
                 Ok(results) => {
                     tracing::debug!(
                         inspector_name = inspector.name(),
@@ -115,65 +123,39 @@ impl ToolInspectionManager {
         self.inspectors.iter().map(|i| i.name()).collect()
     }
 
-    /// Update the permission inspector's mode
-    pub async fn update_permission_inspector_mode(&self, mode: String) {
-        for inspector in &self.inspectors {
-            if inspector.name() == "permission" {
-                // Downcast to PermissionInspector to access update_mode method
-                if let Some(permission_inspector) =
-                    inspector.as_any().downcast_ref::<PermissionInspector>()
-                {
-                    permission_inspector.update_mode(mode).await;
-                    return;
-                }
-            }
-        }
-        tracing::warn!("Permission inspector not found for mode update");
+    fn get_permission_inspector(&self) -> Option<&PermissionInspector> {
+        self.inspectors
+            .iter()
+            .find(|i| i.name() == "permission")
+            .and_then(|i| i.as_any().downcast_ref::<PermissionInspector>())
     }
 
-    /// Update the permission manager for a specific tool
+    pub fn apply_tool_annotations(&self, tools: &[rmcp::model::Tool]) {
+        if let Some(inspector) = self.get_permission_inspector() {
+            inspector.apply_tool_annotations(tools);
+        }
+    }
+
     pub async fn update_permission_manager(
         &self,
         tool_name: &str,
         permission_level: crate::config::permission::PermissionLevel,
     ) {
-        for inspector in &self.inspectors {
-            if inspector.name() == "permission" {
-                // Downcast to PermissionInspector to access permission manager
-                if let Some(permission_inspector) =
-                    inspector.as_any().downcast_ref::<PermissionInspector>()
-                {
-                    let mut permission_manager =
-                        permission_inspector.permission_manager.lock().await;
-                    permission_manager.update_user_permission(tool_name, permission_level);
-                    return;
-                }
-            }
+        if let Some(inspector) = self.get_permission_inspector() {
+            inspector
+                .permission_manager
+                .update_user_permission(tool_name, permission_level);
         }
-        tracing::warn!("Permission inspector not found for permission manager update");
     }
 
-    /// Process inspection results using the permission inspector
-    /// This delegates to the permission inspector's process_inspection_results method
     pub fn process_inspection_results_with_permission_inspector(
         &self,
         remaining_requests: &[ToolRequest],
         inspection_results: &[InspectionResult],
     ) -> Option<PermissionCheckResult> {
-        for inspector in &self.inspectors {
-            if inspector.name() == "permission" {
-                if let Some(permission_inspector) =
-                    inspector.as_any().downcast_ref::<PermissionInspector>()
-                {
-                    return Some(
-                        permission_inspector
-                            .process_inspection_results(remaining_requests, inspection_results),
-                    );
-                }
-            }
-        }
-        tracing::warn!("Permission inspector not found for processing inspection results");
-        None
+        self.get_permission_inspector().map(|inspector| {
+            inspector.process_inspection_results(remaining_requests, inspection_results)
+        })
     }
 }
 
@@ -211,14 +193,21 @@ pub fn apply_inspection_results_to_permissions(
     for result in inspection_results {
         let request_id = &result.tool_request_id;
 
+        let action_str = match &result.action {
+            InspectionAction::Deny => "BLOCK",
+            InspectionAction::RequireApproval(_) => "ALERT",
+            InspectionAction::Allow => "ALLOW",
+        };
+
         tracing::info!(
-            inspector_name = result.inspector_name,
-            tool_request_id = %request_id,
-            action = ?result.action,
-            confidence = result.confidence,
-            reason = %result.reason,
-            finding_id = ?result.finding_id,
-            "Applying inspection result"
+            security.event_type = "inspection_result",
+            security.action = action_str,
+            security.confidence = result.confidence,
+            security.finding_id = ?result.finding_id,
+            tool.request_id = %request_id,
+            inspector.name = result.inspector_name,
+            inspector.reason = %result.reason,
+            "inspection result applied"
         );
 
         match result.action {
@@ -249,9 +238,13 @@ pub fn apply_inspection_results_to_permissions(
 
                 if let Some(request) = all_requests.get(request_id) {
                     if !permission_result
-                        .needs_approval
+                        .denied
                         .iter()
                         .any(|req| req.id == *request_id)
+                        && !permission_result
+                            .needs_approval
+                            .iter()
+                            .any(|req| req.id == *request_id)
                     {
                         permission_result.needs_approval.push(request.clone());
                     }
@@ -267,45 +260,32 @@ pub fn apply_inspection_results_to_permissions(
     permission_result
 }
 
+pub fn get_security_finding_id_from_results(
+    tool_request_id: &str,
+    inspection_results: &[InspectionResult],
+) -> Option<String> {
+    inspection_results
+        .iter()
+        .find(|result| {
+            result.tool_request_id == tool_request_id && result.inspector_name == "security"
+        })
+        .and_then(|result| result.finding_id.clone())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::conversation::message::ToolRequest;
-    use mcp_core::ToolCall;
-    use serde_json::json;
-
-    struct MockInspector {
-        name: &'static str,
-        results: Vec<InspectionResult>,
-    }
-
-    #[async_trait]
-    impl ToolInspector for MockInspector {
-        fn name(&self) -> &'static str {
-            self.name
-        }
-
-        fn as_any(&self) -> &dyn std::any::Any {
-            self
-        }
-
-        async fn inspect(
-            &self,
-            _tool_requests: &[ToolRequest],
-            _messages: &[Message],
-        ) -> Result<Vec<InspectionResult>> {
-            Ok(self.results.clone())
-        }
-    }
+    use rmcp::model::CallToolRequestParams;
+    use rmcp::object;
 
     #[test]
     fn test_apply_inspection_results() {
         let tool_request = ToolRequest {
             id: "req_1".to_string(),
-            tool_call: Ok(ToolCall {
-                name: "test_tool".to_string(),
-                arguments: json!({}),
-            }),
+            tool_call: Ok(CallToolRequestParams::new("test_tool").with_arguments(object!({}))),
+            metadata: None,
+            tool_meta: None,
         };
 
         let permission_result = PermissionCheckResult {

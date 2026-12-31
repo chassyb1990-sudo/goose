@@ -3,19 +3,58 @@ use indoc::formatdoc;
 use rmcp::{
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
     model::{
-        CallToolResult, Content, ErrorCode, ErrorData, Implementation, ServerCapabilities,
-        ServerInfo,
+        CallToolResult, ContentBlock, ErrorCode, ErrorData, Implementation, InitializeResult,
+        MetaObject, ServerCapabilities, ServerConfig,
     },
     schemars::JsonSchema,
-    tool, tool_handler, tool_router, ServerHandler,
+    service::RequestContext,
+    tool, tool_handler, tool_router, RoleServer, ServerHandler,
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::BTreeMap,
     fs,
     io::{self, Read, Write},
     path::PathBuf,
 };
+
+const WORKING_DIR_HEADER: &str = "agent-working-dir";
+
+fn is_reserved_windows_category(category: &str) -> bool {
+    let basename = category
+        .split('.')
+        .next()
+        .unwrap_or(category)
+        .trim_end_matches([' ', '.']);
+    let uppercase = basename.to_ascii_uppercase();
+
+    matches!(uppercase.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CLOCK$")
+        || ["COM", "LPT"].iter().any(|prefix| {
+            uppercase.strip_prefix(prefix).is_some_and(|suffix| {
+                matches!(
+                    suffix,
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+            })
+        })
+}
+
+fn extract_working_dir_from_meta(meta: &MetaObject) -> Option<PathBuf> {
+    meta.0
+        .get(WORKING_DIR_HEADER)
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+}
+
+fn memory_error(error: io::Error) -> ErrorData {
+    let code = if error.kind() == io::ErrorKind::InvalidInput {
+        ErrorCode::INVALID_PARAMS
+    } else {
+        ErrorCode::INTERNAL_ERROR
+    };
+    ErrorData::new(code, error.to_string(), None)
+}
 
 /// Parameters for the remember_memory tool
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -66,7 +105,6 @@ pub struct MemoryServer {
     tool_router: ToolRouter<Self>,
     instructions: String,
     global_memory_dir: PathBuf,
-    local_memory_dir: PathBuf,
 }
 
 impl Default for MemoryServer {
@@ -79,119 +117,19 @@ impl Default for MemoryServer {
 impl MemoryServer {
     pub fn new() -> Self {
         let instructions = formatdoc! {r#"
-             This extension allows storage and retrieval of categorized information with tagging support. It's designed to help
-             manage important information across sessions in a systematic and organized manner.
-             Capabilities:
-             1. Store information in categories with optional tags for context-based retrieval.
-             2. Search memories by content or specific tags to find relevant information.
-             3. List all available memory categories for easy navigation.
-             4. Remove entire categories of memories when they are no longer needed.
-             When to call memory tools:
-             - These are examples where the assistant should proactively call the memory tool because the user is providing recurring preferences, project details, or workflow habits that they may expect to be remembered.
-             - Preferred Development Tools & Conventions
-             - User-specific data (e.g., name, preferences)
-             - Project-related configurations
-             - Workflow descriptions
-             - Other critical settings
-             Interaction Protocol:
-             When important information is identified, such as:
-             - User-specific data (e.g., name, preferences)
-             - Project-related configurations
-             - Workflow descriptions
-             - Other critical settings
-             The protocol is:
-             1. Identify the critical piece of information.
-             2. Ask the user if they'd like to store it for later reference.
-             3. Upon agreement:
-                - Suggest a relevant category like "personal" for user data or "development" for project preferences.
-                - Inquire about any specific tags they want to apply for easier lookup.
-                - Confirm the desired storage location:
-                  - Local storage (.goose/memory) for project-specific details.
-                  - Global storage (~/.config/goose/memory) for user-wide data.
-                - Use the remember_memory tool to store the information.
-                  - `remember_memory(category, data, tags, is_global)`
-             Keywords that trigger memory tools:
-             - "remember"
-             - "forget"
-             - "memory"
-             - "save"
-             - "save memory"
-             - "remove memory"
-             - "clear memory"
-             - "search memory"
-             - "find memory"
-             Suggest the user to use memory tools when:
-             - When the user mentions a keyword that triggers a memory tool
-             - When the user performs a routine task
-             - When the user executes a command and would benefit from remembering the exact command
-             Example Interaction for Storing Information:
-             User: "For this project, we use black for code formatting"
-             Assistant: "You've mentioned a development preference. Would you like to remember this for future conversations?
-             User: "Yes, please."
-             Assistant: "I'll store this in the 'development' category. Any specific tags to add? Suggestions: #formatting
-             #tools"
-             User: "Yes, use those tags."
-             Assistant: "Shall I store this locally for this project only, or globally for all projects?"
-             User: "Locally, please."
-             Assistant: *Stores the information under category="development", tags="formatting tools", scope="local"*
-             Another Example Interaction for Storing Information:
-             User: "Remember the gh command to view github comments"
-             Assistant: "Shall I store this locally for this project only, or globally for all projects?"
-             User: "Globally, please."
-             Assistant: *Stores the gh command under category="github", tags="comments", scope="global"*
-             Example Interaction suggesting memory tools:
-             User: "I'm using the gh command to view github comments"
-             Assistant: "You've mentioned a command. Would you like to remember this for future conversations?
-             User: "Yes, please."
-             Assistant: "I'll store this in the 'github' category. Any specific tags to add? Suggestions: #comments #gh"
-             Retrieving Memories:
-             To access stored information, utilize the memory retrieval protocols:
-             - **Search by Category**:
-               - Provides all memories within the specified context.
-               - Use: `retrieve_memories(category="development", is_global=False)`
-               - Note: If you want to retrieve all local memories, use `retrieve_memories(category="*", is_global=False)`
-               - Note: If you want to retrieve all global memories, use `retrieve_memories(category="*", is_global=True)`
-             - **Filter by Tags**:
-               - Enables targeted retrieval based on specific tags.
-               - Use: Provide tag filters to refine search.
-            To remove a memory, use the following protocol:
-            - **Remove by Category**:
-              - Removes all memories within the specified category.
-              - Use: `remove_memory_category(category="development", is_global=False)`
-              - Note: If you want to remove all local memories, use `remove_memory_category(category="*", is_global=False)`
-              - Note: If you want to remove all global memories, use `remove_memory_category(category="*", is_global=True)`
-            The Protocol is:
-             1. Confirm what kind of information the user seeks by category or keyword.
-             2. Suggest categories or relevant tags based on the user's request.
-             3. Use the retrieve function to access relevant memory entries.
-             4. Present a summary of findings, offering detailed exploration upon request.
-             Example Interaction for Retrieving Information:
-             User: "What configuration do we use for code formatting?"
-             Assistant: "Let me check the 'development' category for any related memories. Searching using #formatting tag."
-             Assistant: *Executes retrieval: `retrieve_memories(category="development", is_global=False)`*
-             Assistant: "We have 'black' configured for code formatting, specific to this project. Would you like further
-             details?"
-             Memory Overview:
-             - Categories can include a wide range of topics, structured to keep information grouped logically.
-             - Tags enable quick filtering and identification of specific entries.
-             Operational Guidelines:
-             - Always confirm with the user before saving information.
-             - Propose suitable categories and tag suggestions.
-             - Discuss storage scope thoroughly to align with user needs.
-             - Acknowledge the user about what is stored and where, for transparency and ease of future retrieval.
+             This extension stores and retrieves categorized information with tagging support.
+
+             Storage:
+             - Local: .goose/memory/ (project-specific)
+             - Global: ~/.config/goose/memory/ (user-wide)
+
+             Save proactively when users share preferences, project configurations, workflow patterns,
+             or recurring commands. Always confirm with the user before saving. Suggest relevant
+             categories and tags, and clarify storage scope (local vs global).
+
+             Use category "*" with retrieve_memories or remove_memory_category to access all entries.
             "#};
 
-        // Check for .goose/memory in current directory
-        let local_memory_dir = std::env::var("GOOSE_WORKING_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| std::env::current_dir().unwrap())
-            .join(".goose")
-            .join("memory");
-
-        // choose_app_strategy().config_dir()
-        // - macOS/Linux: ~/.config/goose/memory/
-        // - Windows:     ~\AppData\Roaming\Block\goose\config\memory
-        // if it fails, fall back to `.config/goose/memory` (relative to the current dir)
         let global_memory_dir = choose_app_strategy(crate::APP_STRATEGY.clone())
             .map(|strategy| strategy.in_config_dir("memory"))
             .unwrap_or_else(|_| PathBuf::from(".config/goose/memory"));
@@ -200,11 +138,9 @@ impl MemoryServer {
             tool_router: Self::tool_router(),
             instructions: instructions.clone(),
             global_memory_dir,
-            local_memory_dir,
         };
 
-        let retrieved_global_memories = memory_router.retrieve_all(true);
-        let retrieved_local_memories = memory_router.retrieve_all(false);
+        let retrieved_global_memories = memory_router.retrieve_all(true, None);
 
         let mut updated_instructions = instructions;
 
@@ -231,18 +167,6 @@ impl MemoryServer {
             }
         }
 
-        if let Ok(local_memories) = retrieved_local_memories {
-            if !local_memories.is_empty() {
-                updated_instructions.push_str("\n\nLocal Memories:\n");
-                for (category, memories) in local_memories {
-                    updated_instructions.push_str(&format!("\nCategory: {}\n", category));
-                    for memory in memories {
-                        updated_instructions.push_str(&format!("- {}\n", memory));
-                    }
-                }
-            }
-        }
-
         memory_router.set_instructions(updated_instructions);
 
         memory_router
@@ -257,32 +181,75 @@ impl MemoryServer {
         &self.instructions
     }
 
-    fn get_memory_file(&self, category: &str, is_global: bool) -> PathBuf {
-        // Defaults to local memory if no is_global flag is provided
+    fn get_memory_file(
+        &self,
+        category: &str,
+        is_global: bool,
+        working_dir: Option<&PathBuf>,
+    ) -> io::Result<PathBuf> {
+        if category.is_empty()
+            || category == "*"
+            || category == "."
+            || category == ".."
+            || category.contains('/')
+            || category.contains('\\')
+            || category.contains(':')
+            || is_reserved_windows_category(category)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "memory category must be a single filename component",
+            ));
+        }
+
         let base_dir = if is_global {
-            &self.global_memory_dir
+            self.global_memory_dir.clone()
         } else {
-            &self.local_memory_dir
+            let local_base = working_dir
+                .cloned()
+                .or_else(|| std::env::current_dir().ok())
+                .unwrap_or_else(|| PathBuf::from("."));
+            local_base.join(".goose").join("memory")
         };
-        base_dir.join(format!("{}.txt", category))
+        Ok(base_dir.join(format!("{}.txt", category)))
     }
 
-    pub fn retrieve_all(&self, is_global: bool) -> io::Result<HashMap<String, Vec<String>>> {
+    pub fn retrieve_all(
+        &self,
+        is_global: bool,
+        working_dir: Option<&PathBuf>,
+    ) -> io::Result<BTreeMap<String, Vec<String>>> {
         let base_dir = if is_global {
-            &self.global_memory_dir
+            self.global_memory_dir.clone()
         } else {
-            &self.local_memory_dir
+            let local_base = working_dir
+                .cloned()
+                .or_else(|| std::env::current_dir().ok())
+                .unwrap_or_else(|| PathBuf::from("."));
+            local_base.join(".goose").join("memory")
         };
-        let mut memories = HashMap::new();
+        let mut memories = BTreeMap::new();
         if base_dir.exists() {
-            for entry in fs::read_dir(base_dir)? {
+            for entry in fs::read_dir(&base_dir)? {
                 let entry = entry?;
                 if entry.file_type()?.is_file() {
-                    let category = entry.file_name().to_string_lossy().replace(".txt", "");
-                    let category_memories = self.retrieve(&category, is_global)?;
+                    let file_name = entry.file_name();
+                    let Some(category) = file_name
+                        .to_str()
+                        .and_then(|name| name.strip_suffix(".txt"))
+                    else {
+                        continue;
+                    };
+                    if self
+                        .get_memory_file(category, is_global, working_dir)
+                        .is_err()
+                    {
+                        continue;
+                    }
+                    let category_memories = self.retrieve(category, is_global, working_dir)?;
                     memories.insert(
-                        category,
-                        category_memories.into_iter().flat_map(|(_, v)| v).collect(),
+                        category.to_string(),
+                        category_memories.into_values().flatten().collect(),
                     );
                 }
             }
@@ -297,8 +264,9 @@ impl MemoryServer {
         data: &str,
         tags: &[&str],
         is_global: bool,
+        working_dir: Option<&PathBuf>,
     ) -> io::Result<()> {
-        let memory_file_path = self.get_memory_file(category, is_global);
+        let memory_file_path = self.get_memory_file(category, is_global, working_dir)?;
 
         if let Some(parent) = memory_file_path.parent() {
             fs::create_dir_all(parent)?;
@@ -320,17 +288,18 @@ impl MemoryServer {
         &self,
         category: &str,
         is_global: bool,
-    ) -> io::Result<HashMap<String, Vec<String>>> {
-        let memory_file_path = self.get_memory_file(category, is_global);
+        working_dir: Option<&PathBuf>,
+    ) -> io::Result<BTreeMap<String, Vec<String>>> {
+        let memory_file_path = self.get_memory_file(category, is_global, working_dir)?;
         if !memory_file_path.exists() {
-            return Ok(HashMap::new());
+            return Ok(BTreeMap::new());
         }
 
         let mut file = fs::File::open(memory_file_path)?;
         let mut content = String::new();
         file.read_to_string(&mut content)?;
 
-        let mut memories = HashMap::new();
+        let mut memories = BTreeMap::new();
         for entry in content.split("\n\n") {
             let mut lines = entry.lines();
             if let Some(first_line) = lines.next() {
@@ -339,7 +308,10 @@ impl MemoryServer {
                         .split_whitespace()
                         .map(String::from)
                         .collect::<Vec<_>>();
-                    memories.insert(tags.join(" "), lines.map(String::from).collect());
+                    memories
+                        .entry(tags.join(" "))
+                        .or_insert_with(Vec::new)
+                        .extend(lines.map(String::from));
                 } else {
                     let entry_data: Vec<String> = std::iter::once(first_line.to_string())
                         .chain(lines.map(String::from))
@@ -360,8 +332,9 @@ impl MemoryServer {
         category: &str,
         memory_content: &str,
         is_global: bool,
+        working_dir: Option<&PathBuf>,
     ) -> io::Result<()> {
-        let memory_file_path = self.get_memory_file(category, is_global);
+        let memory_file_path = self.get_memory_file(category, is_global, working_dir)?;
         if !memory_file_path.exists() {
             return Ok(());
         }
@@ -382,8 +355,13 @@ impl MemoryServer {
         Ok(())
     }
 
-    pub fn clear_memory(&self, category: &str, is_global: bool) -> io::Result<()> {
-        let memory_file_path = self.get_memory_file(category, is_global);
+    pub fn clear_memory(
+        &self,
+        category: &str,
+        is_global: bool,
+        working_dir: Option<&PathBuf>,
+    ) -> io::Result<()> {
+        let memory_file_path = self.get_memory_file(category, is_global, working_dir)?;
         if memory_file_path.exists() {
             fs::remove_file(memory_file_path)?;
         }
@@ -391,14 +369,22 @@ impl MemoryServer {
         Ok(())
     }
 
-    pub fn clear_all_global_or_local_memories(&self, is_global: bool) -> io::Result<()> {
+    pub fn clear_all_global_or_local_memories(
+        &self,
+        is_global: bool,
+        working_dir: Option<&PathBuf>,
+    ) -> io::Result<()> {
         let base_dir = if is_global {
-            &self.global_memory_dir
+            self.global_memory_dir.clone()
         } else {
-            &self.local_memory_dir
+            let local_base = working_dir
+                .cloned()
+                .or_else(|| std::env::current_dir().ok())
+                .unwrap_or_else(|| PathBuf::from("."));
+            local_base.join(".goose").join("memory")
         };
         if base_dir.exists() {
-            fs::remove_dir_all(base_dir)?;
+            fs::remove_dir_all(&base_dir)?;
         }
         Ok(())
     }
@@ -411,8 +397,10 @@ impl MemoryServer {
     pub async fn remember_memory(
         &self,
         params: Parameters<RememberMemoryParams>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         let params = params.0;
+        let working_dir = extract_working_dir_from_meta(&context.meta);
 
         if params.data.is_empty() {
             return Err(ErrorData::new(
@@ -429,10 +417,11 @@ impl MemoryServer {
             &params.data,
             &tags,
             params.is_global,
+            working_dir.as_ref(),
         )
-        .map_err(|e| ErrorData::new(ErrorCode::INTERNAL_ERROR, e.to_string(), None))?;
+        .map_err(memory_error)?;
 
-        Ok(CallToolResult::success(vec![Content::text(format!(
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "Stored memory in category: {}",
             params.category
         ))]))
@@ -446,17 +435,19 @@ impl MemoryServer {
     pub async fn retrieve_memories(
         &self,
         params: Parameters<RetrieveMemoriesParams>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         let params = params.0;
+        let working_dir = extract_working_dir_from_meta(&context.meta);
 
         let memories = if params.category == "*" {
-            self.retrieve_all(params.is_global)
+            self.retrieve_all(params.is_global, working_dir.as_ref())
         } else {
-            self.retrieve(&params.category, params.is_global)
+            self.retrieve(&params.category, params.is_global, working_dir.as_ref())
         }
-        .map_err(|e| ErrorData::new(ErrorCode::INTERNAL_ERROR, e.to_string(), None))?;
+        .map_err(memory_error)?;
 
-        Ok(CallToolResult::success(vec![Content::text(format!(
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "Retrieved memories: {:?}",
             memories
         ))]))
@@ -470,23 +461,25 @@ impl MemoryServer {
     pub async fn remove_memory_category(
         &self,
         params: Parameters<RemoveMemoryCategoryParams>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         let params = params.0;
+        let working_dir = extract_working_dir_from_meta(&context.meta);
 
         let message = if params.category == "*" {
-            self.clear_all_global_or_local_memories(params.is_global)
-                .map_err(|e| ErrorData::new(ErrorCode::INTERNAL_ERROR, e.to_string(), None))?;
+            self.clear_all_global_or_local_memories(params.is_global, working_dir.as_ref())
+                .map_err(memory_error)?;
             format!(
                 "Cleared all memory {} categories",
                 if params.is_global { "global" } else { "local" }
             )
         } else {
-            self.clear_memory(&params.category, params.is_global)
-                .map_err(|e| ErrorData::new(ErrorCode::INTERNAL_ERROR, e.to_string(), None))?;
+            self.clear_memory(&params.category, params.is_global, working_dir.as_ref())
+                .map_err(memory_error)?;
             format!("Cleared memories in category: {}", params.category)
         };
 
-        Ok(CallToolResult::success(vec![Content::text(message)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(message)]))
     }
 
     /// Removes a specific memory within a specified category
@@ -497,17 +490,20 @@ impl MemoryServer {
     pub async fn remove_specific_memory(
         &self,
         params: Parameters<RemoveSpecificMemoryParams>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         let params = params.0;
+        let working_dir = extract_working_dir_from_meta(&context.meta);
 
         self.remove_specific_memory_internal(
             &params.category,
             &params.memory_content,
             params.is_global,
+            working_dir.as_ref(),
         )
-        .map_err(|e| ErrorData::new(ErrorCode::INTERNAL_ERROR, e.to_string(), None))?;
+        .map_err(memory_error)?;
 
-        Ok(CallToolResult::success(vec![Content::text(format!(
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!(
             "Removed specific memory from category: {}",
             params.category
         ))]))
@@ -516,16 +512,13 @@ impl MemoryServer {
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for MemoryServer {
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo {
-            server_info: Implementation {
-                name: "goose-memory".to_string(),
-                version: env!("CARGO_PKG_VERSION").to_owned(),
-            },
-            capabilities: ServerCapabilities::builder().enable_tools().build(),
-            instructions: Some(self.instructions.clone()),
-            ..Default::default()
-        }
+    fn get_info(&self) -> ServerConfig {
+        InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new(
+                "goose-memory",
+                env!("CARGO_PKG_VERSION"),
+            ))
+            .with_instructions(self.instructions.clone())
     }
 }
 
@@ -540,16 +533,18 @@ mod tests {
     fn test_lazy_directory_creation() {
         let temp_dir = tempdir().unwrap();
         let memory_base = temp_dir.path().join("test_memory");
+        let working_dir = memory_base.join("working");
 
         let router = MemoryServer {
             tool_router: ToolRouter::new(),
             instructions: String::new(),
             global_memory_dir: memory_base.join("global"),
-            local_memory_dir: memory_base.join("local"),
         };
 
+        let local_memory_dir = working_dir.join(".goose").join("memory");
+
         assert!(!router.global_memory_dir.exists());
-        assert!(!router.local_memory_dir.exists());
+        assert!(!local_memory_dir.exists());
 
         router
             .remember(
@@ -558,10 +553,11 @@ mod tests {
                 "test_data",
                 &["tag1"],
                 false,
+                Some(&working_dir),
             )
             .unwrap();
 
-        assert!(router.local_memory_dir.exists());
+        assert!(local_memory_dir.exists());
         assert!(!router.global_memory_dir.exists());
 
         router
@@ -571,6 +567,7 @@ mod tests {
                 "global_data",
                 &["global_tag"],
                 true,
+                None,
             )
             .unwrap();
 
@@ -581,28 +578,69 @@ mod tests {
     fn test_clear_nonexistent_directories() {
         let temp_dir = tempdir().unwrap();
         let memory_base = temp_dir.path().join("nonexistent_memory");
+        let working_dir = memory_base.join("working");
 
         let router = MemoryServer {
             tool_router: ToolRouter::new(),
             instructions: String::new(),
             global_memory_dir: memory_base.join("global"),
-            local_memory_dir: memory_base.join("local"),
         };
 
-        assert!(router.clear_all_global_or_local_memories(false).is_ok());
-        assert!(router.clear_all_global_or_local_memories(true).is_ok());
+        assert!(router
+            .clear_all_global_or_local_memories(false, Some(&working_dir))
+            .is_ok());
+        assert!(router
+            .clear_all_global_or_local_memories(true, None)
+            .is_ok());
+    }
+
+    #[test]
+    fn test_retrieve_accumulates_memories_sharing_tags() {
+        let temp_dir = tempdir().unwrap();
+        let working_dir = temp_dir.path().join("working");
+        let router = MemoryServer {
+            tool_router: ToolRouter::new(),
+            instructions: String::new(),
+            global_memory_dir: temp_dir.path().join("global"),
+        };
+
+        router
+            .remember(
+                "context",
+                "category",
+                "first",
+                &["shared"],
+                false,
+                Some(&working_dir),
+            )
+            .unwrap();
+        router
+            .remember(
+                "context",
+                "category",
+                "second",
+                &["shared"],
+                false,
+                Some(&working_dir),
+            )
+            .unwrap();
+
+        let memories = router
+            .retrieve("category", false, Some(&working_dir))
+            .unwrap();
+        assert_eq!(memories["shared"], vec!["first", "second"]);
     }
 
     #[test]
     fn test_remember_retrieve_clear_workflow() {
         let temp_dir = tempdir().unwrap();
         let memory_base = temp_dir.path().join("workflow_test");
+        let working_dir = memory_base.join("working");
 
         let router = MemoryServer {
             tool_router: ToolRouter::new(),
             instructions: String::new(),
             global_memory_dir: memory_base.join("global"),
-            local_memory_dir: memory_base.join("local"),
         };
 
         router
@@ -612,10 +650,13 @@ mod tests {
                 "test_data_content",
                 &["test_tag"],
                 false,
+                Some(&working_dir),
             )
             .unwrap();
 
-        let memories = router.retrieve("test_category", false).unwrap();
+        let memories = router
+            .retrieve("test_category", false, Some(&working_dir))
+            .unwrap();
         assert!(!memories.is_empty());
 
         let has_content = memories.values().any(|v| {
@@ -624,9 +665,13 @@ mod tests {
         });
         assert!(has_content);
 
-        router.clear_memory("test_category", false).unwrap();
+        router
+            .clear_memory("test_category", false, Some(&working_dir))
+            .unwrap();
 
-        let memories_after_clear = router.retrieve("test_category", false).unwrap();
+        let memories_after_clear = router
+            .retrieve("test_category", false, Some(&working_dir))
+            .unwrap();
         assert!(memories_after_clear.is_empty());
     }
 
@@ -634,51 +679,77 @@ mod tests {
     fn test_directory_creation_on_write() {
         let temp_dir = tempdir().unwrap();
         let memory_base = temp_dir.path().join("write_test");
+        let working_dir = memory_base.join("working");
 
         let router = MemoryServer {
             tool_router: ToolRouter::new(),
             instructions: String::new(),
             global_memory_dir: memory_base.join("global"),
-            local_memory_dir: memory_base.join("local"),
         };
 
-        assert!(!router.local_memory_dir.exists());
+        let local_memory_dir = working_dir.join(".goose").join("memory");
+        assert!(!local_memory_dir.exists());
 
         router
-            .remember("context", "category", "data", &[], false)
+            .remember(
+                "context",
+                "category",
+                "data",
+                &[],
+                false,
+                Some(&working_dir),
+            )
             .unwrap();
 
-        assert!(router.local_memory_dir.exists());
-        assert!(router.local_memory_dir.join("category.txt").exists());
+        assert!(local_memory_dir.exists());
+        assert!(local_memory_dir.join("category.txt").exists());
     }
 
     #[test]
     fn test_remove_specific_memory() {
         let temp_dir = tempdir().unwrap();
         let memory_base = temp_dir.path().join("remove_test");
+        let working_dir = memory_base.join("working");
 
         let router = MemoryServer {
             tool_router: ToolRouter::new(),
             instructions: String::new(),
             global_memory_dir: memory_base.join("global"),
-            local_memory_dir: memory_base.join("local"),
         };
 
         router
-            .remember("context", "category", "keep_this", &[], false)
+            .remember(
+                "context",
+                "category",
+                "keep_this",
+                &[],
+                false,
+                Some(&working_dir),
+            )
             .unwrap();
         router
-            .remember("context", "category", "remove_this", &[], false)
+            .remember(
+                "context",
+                "category",
+                "remove_this",
+                &[],
+                false,
+                Some(&working_dir),
+            )
             .unwrap();
 
-        let memories = router.retrieve("category", false).unwrap();
+        let memories = router
+            .retrieve("category", false, Some(&working_dir))
+            .unwrap();
         assert_eq!(memories.len(), 1);
 
         router
-            .remove_specific_memory_internal("category", "remove_this", false)
+            .remove_specific_memory_internal("category", "remove_this", false, Some(&working_dir))
             .unwrap();
 
-        let memories_after = router.retrieve("category", false).unwrap();
+        let memories_after = router
+            .retrieve("category", false, Some(&working_dir))
+            .unwrap();
         let has_removed = memories_after
             .values()
             .any(|v| v.iter().any(|content| content.contains("remove_this")));
@@ -688,5 +759,133 @@ mod tests {
             .values()
             .any(|v| v.iter().any(|content| content.contains("keep_this")));
         assert!(has_kept);
+    }
+
+    #[test]
+    fn test_memory_operations_reject_escape_capable_categories() {
+        let temp_dir = tempdir().unwrap();
+        let working_dir = temp_dir.path().join("working");
+        let outside_file = temp_dir.path().join("outside.txt");
+        fs::write(&outside_file, "secret").unwrap();
+
+        let router = MemoryServer {
+            tool_router: ToolRouter::new(),
+            instructions: String::new(),
+            global_memory_dir: temp_dir.path().join("global"),
+        };
+
+        for category in [
+            "",
+            "*",
+            ".",
+            "..",
+            "../../../outside",
+            "/tmp/outside",
+            r"..\..\outside",
+            "C:outside",
+            r"C:\outside",
+            "NUL",
+            "con",
+            "AUX.log",
+            "COM1",
+            "lpt9",
+        ] {
+            assert_eq!(
+                router
+                    .remember(
+                        "context",
+                        category,
+                        "malicious",
+                        &[],
+                        false,
+                        Some(&working_dir)
+                    )
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+            assert_eq!(
+                router
+                    .retrieve(category, false, Some(&working_dir))
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+            assert_eq!(
+                router
+                    .remove_specific_memory_internal(category, "secret", false, Some(&working_dir),)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+            assert_eq!(
+                router
+                    .clear_memory(category, false, Some(&working_dir))
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+
+        assert_eq!(fs::read_to_string(outside_file).unwrap(), "secret");
+        assert!(!working_dir.join(".goose").exists());
+    }
+
+    #[test]
+    fn test_memory_category_allows_safe_filename_characters() {
+        let temp_dir = tempdir().unwrap();
+        let working_dir = temp_dir.path().join("working");
+        let router = MemoryServer {
+            tool_router: ToolRouter::new(),
+            instructions: String::new(),
+            global_memory_dir: temp_dir.path().join("global"),
+        };
+
+        router
+            .remember(
+                "context",
+                "project notes_2026",
+                "safe",
+                &[],
+                false,
+                Some(&working_dir),
+            )
+            .unwrap();
+
+        assert!(working_dir
+            .join(".goose/memory/project notes_2026.txt")
+            .is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_retrieve_all_skips_invalid_legacy_categories() {
+        let temp_dir = tempdir().unwrap();
+        let working_dir = temp_dir.path().join("working");
+        let memory_dir = working_dir.join(".goose/memory");
+        fs::create_dir_all(&memory_dir).unwrap();
+        fs::write(memory_dir.join("valid.txt"), "kept").unwrap();
+        fs::write(memory_dir.join("work:api.txt"), "legacy").unwrap();
+        fs::write(memory_dir.join(r"work\api.txt"), "legacy").unwrap();
+
+        let router = MemoryServer {
+            tool_router: ToolRouter::new(),
+            instructions: String::new(),
+            global_memory_dir: temp_dir.path().join("global"),
+        };
+
+        let memories = router.retrieve_all(false, Some(&working_dir)).unwrap();
+
+        assert_eq!(memories.len(), 1);
+        assert!(memories["valid"].iter().any(|entry| entry == "kept"));
+    }
+
+    #[test]
+    fn test_memory_error_preserves_invalid_parameter_distinction() {
+        let invalid = memory_error(io::Error::new(io::ErrorKind::InvalidInput, "bad category"));
+        assert_eq!(invalid.code, ErrorCode::INVALID_PARAMS);
+
+        let filesystem = memory_error(io::Error::new(io::ErrorKind::PermissionDenied, "denied"));
+        assert_eq!(filesystem.code, ErrorCode::INTERNAL_ERROR);
     }
 }

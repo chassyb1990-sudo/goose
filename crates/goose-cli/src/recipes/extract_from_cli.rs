@@ -1,30 +1,31 @@
 use std::path::PathBuf;
 
 use anyhow::{anyhow, Result};
-use goose::recipe::SubRecipe;
+use goose::recipe::{Recipe, SubRecipe};
 
+use crate::cli::InputConfig;
 use crate::recipes::print_recipe::print_recipe_info;
 use crate::recipes::recipe::load_recipe;
-use crate::recipes::search_recipe::retrieve_recipe_file;
-use crate::{
-    cli::{InputConfig, RecipeInfo},
-    session::SessionSettings,
-};
+use crate::recipes::search_recipe::load_recipe_file;
 
 pub fn extract_recipe_info_from_cli(
     recipe_name: String,
     params: Vec<(String, String)>,
     additional_sub_recipes: Vec<String>,
-) -> Result<(InputConfig, RecipeInfo)> {
-    let recipe = load_recipe(&recipe_name, params.clone()).unwrap_or_else(|err| {
+    quiet: bool,
+) -> Result<(InputConfig, Recipe)> {
+    let mut recipe = load_recipe(&recipe_name, params.clone()).unwrap_or_else(|err| {
         eprintln!("{}: {}", console::style("Error").red().bold(), err);
         std::process::exit(1);
     });
-    print_recipe_info(&recipe, params);
-    let mut all_sub_recipes = recipe.sub_recipes.clone().unwrap_or_default();
+    if !quiet {
+        print_recipe_info(&recipe, params);
+    }
+
     if !additional_sub_recipes.is_empty() {
+        let mut all_sub_recipes = recipe.sub_recipes.clone().unwrap_or_default();
         for sub_recipe_name in additional_sub_recipes {
-            match retrieve_recipe_file(&sub_recipe_name) {
+            match load_recipe_file(&sub_recipe_name) {
                 Ok(recipe_file) => {
                     let name = extract_recipe_name(&sub_recipe_name);
                     let recipe_file_path = recipe_file.file_path;
@@ -46,25 +47,15 @@ pub fn extract_recipe_info_from_cli(
                 }
             }
         }
+        recipe.sub_recipes = Some(all_sub_recipes);
     }
+
     let input_config = InputConfig {
-        contents: recipe.prompt.filter(|s| !s.trim().is_empty()),
-        extensions_override: recipe.extensions,
-        additional_system_prompt: recipe.instructions,
+        contents: recipe.prompt.clone().filter(|s| !s.trim().is_empty()),
+        additional_system_prompt: None,
     };
 
-    let recipe_info = RecipeInfo {
-        session_settings: recipe.settings.map(|s| SessionSettings {
-            goose_provider: s.goose_provider,
-            goose_model: s.goose_model,
-            temperature: s.temperature,
-        }),
-        sub_recipes: Some(all_sub_recipes),
-        final_output_response: recipe.response,
-        retry_config: recipe.retry,
-    };
-
-    Ok((input_config, recipe_info))
+    Ok((input_config, recipe))
 }
 
 fn extract_recipe_name(recipe_identifier: &str) -> String {
@@ -95,18 +86,21 @@ mod tests {
         let params = vec![("name".to_string(), "my_value".to_string())];
         let recipe_name = recipe_path.to_str().unwrap().to_string();
 
-        let (input_config, recipe_info) =
-            extract_recipe_info_from_cli(recipe_name, params, Vec::new()).unwrap();
-        let settings = recipe_info.session_settings;
-        let sub_recipes = recipe_info.sub_recipes;
-        let response = recipe_info.final_output_response;
+        let (input_config, recipe) =
+            extract_recipe_info_from_cli(recipe_name, params, Vec::new(), false).unwrap();
+        let settings = recipe.settings;
+        let sub_recipes = recipe.sub_recipes;
+        let response = recipe.response;
 
         assert_eq!(input_config.contents, Some("test_prompt".to_string()));
         assert_eq!(
-            input_config.additional_system_prompt,
+            recipe.instructions,
             Some("test_instructions my_value".to_string())
         );
-        assert!(input_config.extensions_override.is_none());
+        assert!(recipe
+            .extensions
+            .as_ref()
+            .is_none_or(|e| e.iter().all(|ext| ext.name() == "summon")));
 
         assert!(settings.is_some());
         let settings = settings.unwrap();
@@ -130,12 +124,12 @@ mod tests {
         let response = response.unwrap();
         assert_eq!(
             response.json_schema,
-            Some(serde_json::json!({
+            serde_json::json!({
                 "type": "object",
                 "properties": {
                     "result": {"type": "string"}
                 }
-            }))
+            })
         );
     }
 
@@ -159,18 +153,22 @@ mod tests {
             sub_recipe2_path.to_string_lossy().to_string(),
         ];
 
-        let (input_config, recipe_info) =
-            extract_recipe_info_from_cli(recipe_name, params, additional_sub_recipes).unwrap();
-        let settings = recipe_info.session_settings;
-        let sub_recipes = recipe_info.sub_recipes;
-        let response = recipe_info.final_output_response;
+        let (input_config, recipe) =
+            extract_recipe_info_from_cli(recipe_name, params, additional_sub_recipes, false)
+                .unwrap();
+        let settings = recipe.settings;
+        let sub_recipes = recipe.sub_recipes;
+        let response = recipe.response;
 
         assert_eq!(input_config.contents, Some("test_prompt".to_string()));
         assert_eq!(
-            input_config.additional_system_prompt,
+            recipe.instructions,
             Some("test_instructions my_value".to_string())
         );
-        assert!(input_config.extensions_override.is_none());
+        assert!(recipe
+            .extensions
+            .as_ref()
+            .is_none_or(|e| e.iter().all(|ext| ext.name() == "summon")));
 
         assert!(settings.is_some());
         let settings = settings.unwrap();
@@ -214,12 +212,12 @@ mod tests {
         let response = response.unwrap();
         assert_eq!(
             response.json_schema,
-            Some(serde_json::json!({
+            serde_json::json!({
                 "type": "object",
                 "properties": {
                     "result": {"type": "string"}
                 }
-            }))
+            })
         );
     }
 
@@ -240,7 +238,7 @@ settings:
   temperature: 0.7
 sub_recipes:
 - path: existing_sub_recipe.yaml
-  name: existing_sub_recipe        
+  name: existing_sub_recipe
 response:
   json_schema:
     type: object
@@ -248,10 +246,18 @@ response:
       result:
         type: string
 "#;
+        let sub_recipe_content = r#"
+title: existing_sub_recipe
+description: An existing sub recipe
+instructions: sub recipe instructions
+prompt: sub recipe prompt
+"#;
         let temp_dir = tempfile::tempdir().unwrap();
         let recipe_path: std::path::PathBuf = temp_dir.path().join("test_recipe.yaml");
+        let sub_recipe_path: std::path::PathBuf = temp_dir.path().join("existing_sub_recipe.yaml");
 
         std::fs::write(&recipe_path, test_recipe_content).unwrap();
+        std::fs::write(&sub_recipe_path, sub_recipe_content).unwrap();
         let canonical_recipe_path = recipe_path.canonicalize().unwrap();
         (temp_dir, canonical_recipe_path)
     }

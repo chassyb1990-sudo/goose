@@ -2,26 +2,32 @@
 sidebar_position: 8
 title: CLI Providers
 sidebar_label: CLI Providers
-description: Use Claude Code, Cursor Agent, or Gemini CLI subscriptions in Goose
+description: Use Claude Code, Codex, or Gemini CLI subscriptions in goose
 ---
 
 # CLI Providers
 
-Goose can make use of pass-through providers that integrate with existing CLI tools from Anthropic, Cursor, and Google. These providers allow you to use your existing Claude Code, Cursor Agent, and Google Gemini CLI subscriptions through Goose's interface, adding session management, persistence, and workflow integration capabilities to these tools.
+:::warning Deprecated — Use ACP Providers
+The Claude Code (`claude-code`), Codex (`codex`), Gemini CLI (`gemini-cli`), and Gemini OAuth (`gemini_oauth`) providers are deprecated. Use the [ACP providers](/docs/guides/acp-providers) (`claude-acp`, `codex-acp`) instead for Claude and Codex. For Gemini, use the [Google provider](/docs/getting-started/providers#google-gemini) with a Gemini API key or [Vertex AI](https://cloud.google.com/vertex-ai). Deprecated providers remain available for backward compatibility only.
+:::
+
+For Cursor Agent, see the [ACP setup instructions](/docs/guides/acp-providers#cursor-agent-1). The provider ID is still `cursor-agent`.
+
+goose can make use of pass-through providers that integrate with existing CLI tools from Anthropic, OpenAI, and Google. These providers allow you to use your existing Claude Code, Codex, and Google Gemini CLI subscriptions through goose's interface, adding session management, persistence, and workflow integration capabilities to these tools. The Gemini OAuth provider is deprecated because Google no longer supports the underlying Code Assist login flow for some account types. See Google's [announcement](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/) and [deprecation notice](https://developers.google.com/gemini-code-assist/docs/deprecations/code-assist-individuals).
 
 :::warning Limitations
-These providers don’t fully support all Goose features, may have platform or capability limitations, and can sometimes require advanced debugging if issues arise. They’re included here purely as a convenience.
+These providers don’t fully support all goose features, may have platform or capability limitations, and can sometimes require advanced debugging if issues arise. They’re included here purely as a convenience.
 :::
 
 ## Why Use CLI Providers?
 
 CLI providers are useful if you:
 
-- already have a Claude Code, Cursor, or Google Gemini CLI subscription and want to use it through Goose instead of paying per token
+- already have a Claude Code, Codex, or Google Gemini CLI subscription and want to use it through goose instead of paying per token
 - need session persistence to save, resume, and export conversation history
-- want to use Goose recipes and scheduled tasks to create repeatable workflows
+- want to use goose recipes and scheduled tasks to create repeatable workflows
 - prefer unified commands across different AI providers
-- want to [use multiple models together](#combining-with-other-models) in your tasks 
+- want to [use multiple models together](/docs/guides/multi-model) in your tasks
 
 ### Benefits
 
@@ -31,16 +37,16 @@ CLI providers are useful if you:
 - **Session organization**: Manage multiple conversation threads
 
 #### Workflow Integration  
-- **Recipe compatibility**: Use CLI providers in automated Goose recipes
+- **Recipe compatibility**: Use CLI providers in automated goose recipes
 - **Scheduling support**: Include in scheduled tasks and workflows
-- **Hybrid configurations**: Combine with LLM providers using lead/worker patterns
+- **Hybrid configurations**: Combine with subagents and model-specific workflows
 
 #### Interface Consistency
 - **Unified commands**: Use the same `goose session` interface across all providers
-- **Consistent configuration**: Manage all providers through Goose's configuration system
+- **Consistent configuration**: Manage all providers through goose's configuration system
 
 :::warning Extensions
-CLI providers do **not** give you access to Goose's extension ecosystem (MCP servers, third-party integrations, etc.). They use their own built-in tools to prevent conflicts. If you need Goose's extensions, use standard [API providers](/docs/getting-started/providers#available-providers) instead.
+CLI providers do **not** give you access to goose's extension ecosystem (MCP servers, third-party integrations, etc.). They use their own built-in tools to prevent conflicts. If you need goose's extensions, use standard [API providers](/docs/getting-started/providers#available-providers) instead.
 :::
 
 
@@ -53,27 +59,30 @@ The Claude Code provider integrates with Anthropic's [Claude CLI tool](https://c
 **Features:**
 - Uses Claude's latest models
 - 200,000 token context limit
-- Automatic filtering of Goose extensions from system prompts (since Claude Code has its own tool ecosystem)
-- JSON output parsing for structured responses
+- Automatic filtering of goose extensions from system prompts (since Claude Code has its own tool ecosystem)
+- Streaming JSON (NDJSON) protocol for persistent, multi-turn sessions
 
 **Requirements:**
 - Claude CLI tool installed and configured
 - Active Claude Code subscription
 - CLI tool authenticated with your Anthropic account
 
-### Cursor Agent
+### OpenAI Codex
 
-The Cursor provider integrates with Cursor's [CLI agent](https://docs.cursor.com/en/cli/installation), providing access to through your existing subscription.
+The Codex provider integrates with OpenAI's [Codex CLI tool](https://developers.openai.com/codex/cli), allowing you to use OpenAI models through your existing ChatGPT Plus/Pro subscription or API credits.
 
 **Features:**
-
-- integrates with Cursor Agent CLI coding tasks.
-- ideal for code-related workflows and file interactions.
+- Uses OpenAI's GPT-5 series models (gpt-5.2-codex, gpt-5.2, gpt-5.1-codex-max, gpt-5.1-codex-mini)
+- Configurable reasoning effort levels (`low`, `medium`, `high`, `xhigh`; `none` is only supported on non-codex models like `gpt-5.2`)
+- Optional skills support for enhanced capabilities
+- JSON output parsing for structured responses
+- Automatic filtering of goose extensions from system prompts
 
 **Requirements:**
-
-- cursor-agent tool installed and configured.
-- CLI tool authenticated.
+- Codex CLI tool installed (`npm i -g @openai/codex` or `brew install --cask codex`)
+- Active ChatGPT Plus/Pro subscription or OpenAI API credits
+- CLI tool authenticated with your OpenAI account
+- By default, Codex requires running from a git repository. Set `CODEX_SKIP_GIT_CHECK=true` to bypass this requirement
 
 ### Gemini CLI
 
@@ -98,14 +107,14 @@ The Gemini CLI provider integrates with Google's [Gemini CLI tool](https://ai.go
    
    Ensure your Claude CLI is authenticated and working
 
-3. **Configure Goose**
+3. **Configure goose**
    
    Set the provider environment variable:
    ```bash
    export GOOSE_PROVIDER=claude-code
    ```
    
-   Or configure through the Goose CLI using `goose configure`:
+   Or configure through the goose CLI using `goose configure`:
 
    ```bash
    ┌   goose-configure 
@@ -121,39 +130,43 @@ The Gemini CLI provider integrates with Google's [Gemini CLI tool](https://ai.go
    ◇  Enter a model from that provider:
    │  default
    ```
-## Cursor Agent
+### OpenAI Codex
 
-1. **Install Cursor agent Tool**
+1. **Install Codex CLI Tool**
 
-   Follow the [installation instructions for Cursor Agent](https://docs.cursor.com/en/cli/installation) to install and configure the cursor agent tool.
+   Install the Codex CLI using npm or Homebrew:
+   ```bash
+   npm i -g @openai/codex
+   # or
+   brew install --cask codex
+   ```
 
-2. **Authenticate with Cursor**
+2. **Authenticate with OpenAI**
 
-   Ensure your Cursor Agent is authenticated and working
+   Run `codex` and follow the authentication prompts. You can use your ChatGPT account or API key.
 
 3. **Configure goose**
 
    Set the provider environment variable:
-
    ```bash
-   export goose_provider=cursor-agent
+   export GOOSE_PROVIDER=codex
    ```
 
-   Or configure through the Goose CLI using `goose configure`:
+   Or configure through the goose CLI using `goose configure`:
 
    ```bash
    ┌   goose-configure
    │
    ◇  What would you like to configure?
-   │  configure providers
+   │  Configure Providers
    │
    ◇  Which model provider should we use?
-   │  Cursor Agent
+   │  OpenAI Codex CLI
    │
    ◇  Model fetch complete
    │
    ◇  Enter a model from that provider:
-   │  default
+   │  gpt-5.2-codex
    ```
 
 ### Gemini CLI
@@ -166,14 +179,14 @@ The Gemini CLI provider integrates with Google's [Gemini CLI tool](https://ai.go
    
    Ensure your Gemini CLI is authenticated and working.
 
-3. **Configure Goose**
+3. **Configure goose**
    
    Set the provider environment variable:
    ```bash
    export GOOSE_PROVIDER=gemini-cli
    ```
    
-   Or configure through the Goose CLI using `goose configure`:
+   Or configure through the goose CLI using `goose configure`:
 
    ```bash
    ┌   goose-configure 
@@ -194,23 +207,9 @@ The Gemini CLI provider integrates with Google's [Gemini CLI tool](https://ai.go
 
 ### Basic Usage
 
-Once configured, you can start a Goose session using these providers just like any others:
+Once configured, you can start a goose session using these providers just like any others:
 
 ```bash
-goose session
-```
-
-### Combining with Other Models
-
-CLI providers work well in combination with other models using Goose's [lead/worker pattern](/docs/tutorials/lead-worker):
-
-```bash
-# Use Claude Code as lead model, GPT-4o as worker
-export GOOSE_LEAD_PROVIDER=claude-code
-export GOOSE_PROVIDER=openai
-export GOOSE_MODEL=gpt-4o
-export GOOSE_LEAD_MODEL=default
-
 goose session
 ```
 
@@ -221,15 +220,52 @@ goose session
 | Environment Variable | Description | Default |
 |---------------------|-------------|---------|
 | `GOOSE_PROVIDER` | Set to `claude-code` to use this provider | None |
+| `GOOSE_MODEL` | Model ID or alias to pass to the Claude CLI | `default` |
 | `CLAUDE_CODE_COMMAND` | Path to the Claude CLI command | `claude` |
 
+goose reads available models from the Claude CLI. You can also enter a model ID or alias manually.
 
-### Cursor Agent Configuration
+**Permission Modes (`GOOSE_MODE`):**
+
+| Mode | Claude Code Flag | Behavior |
+|------|------------------|----------|
+| `auto` | `--dangerously-skip-permissions` | Bypasses all permission prompts |
+| `smart-approve` | `--permission-prompt-tool stdio` | Routes permission checks through the control protocol (prompts as needed) |
+| `approve` | `--permission-prompt-tool stdio` | Routes permission checks through the control protocol (prompts as needed) |
+
+:::tip Approve Mode Integration
+When using `approve` or `smart_approve` mode with Claude Code, goose routes Claude Code's permission prompts through goose's confirmation interface. This means:
+
+- **Sensitive operations** (file writes, shell commands, etc.) trigger approval prompts in goose
+- **You review and approve/deny** directly in the goose CLI or Desktop interface
+- **Denied operations** are communicated back to Claude Code, which adapts accordingly
+
+This provides a consistent permission experience across all goose providers while leveraging Claude Code's built-in safety checks.
+
+Example with approve mode:
+```bash
+GOOSE_PROVIDER=claude-code GOOSE_MODE=approve goose session
+```
+:::
+
+### OpenAI Codex Configuration
 
 | Environment Variable | Description | Default |
 |---------------------|-------------|---------|
-| `GOOSE_PROVIDER` | Set to `cursor-agent` to use this provider | None |
-| `CURSOR_AGENT_COMMAND` | Path to the Cursor Agent command | `cursor-agent` |
+| `GOOSE_PROVIDER` | Set to `codex` to use this provider | None |
+| `GOOSE_MODEL` | Model ID to pass to the Codex CLI | `gpt-5.2-codex` |
+| `CODEX_COMMAND` | Path to the Codex CLI command | `codex` |
+| `CODEX_REASONING_EFFORT` | Reasoning effort level: `low`, `medium`, `high`, or `xhigh` (`none` is only supported on non-codex models like `gpt-5.2`) | `high` |
+| `CODEX_ENABLE_SKILLS` | Enable Codex skills: `true` or `false` | `true` |
+| `CODEX_SKIP_GIT_CHECK` | Skip git repository requirement: `true` or `false` | `false` |
+
+**Permission Modes (`GOOSE_MODE`):**
+
+| Mode | Codex Flag | Behavior |
+|------|------------|----------|
+| `auto` | `--yolo` | Bypasses all approvals and sandbox restrictions |
+| `smart-approve` | `--full-auto` | Workspace-write sandbox, approvals only on failure |
+| `approve` | (none) | Interactive approvals (Codex default behavior) |
 
 ### Gemini CLI Configuration
 
@@ -242,18 +278,18 @@ goose session
 
 ### System Prompt Filtering
 
-The CLI providers automatically filter out Goose's extension information from system prompts since these CLI tools have their own tool ecosystems. This prevents conflicts and ensures clean interaction with the underlying CLI tools.
+The CLI providers automatically filter out goose's extension information from system prompts since these CLI tools have their own tool ecosystems. This prevents conflicts and ensures clean interaction with the underlying CLI tools.
 
 ### Message Translation
 
-- **Claude Code**: Converts Goose messages to Claude's JSON message format, handling tool calls and responses appropriately
-- **Cursor Agent**: Converts Goose messages to Cursor's JSON message format, handling tool calls and responses appropriately
+- **Claude Code**: Converts goose messages to text content blocks with role prefixes (Human:/Assistant:), similar to Codex and Gemini CLI
+- **Codex**: Converts messages to simple text prompts with role prefixes (Human:/Assistant:), similar to Gemini CLI
 - **Gemini CLI**: Converts messages to simple text prompts with role prefixes (Human:/Assistant:)
 
 ### Response Processing
 
-- **Claude Code**: Parses JSON responses to extract text content and usage information
-- **Cursor Agent**: Parses JSON responses to extract text content and usage information
+- **Claude Code**: Parses streaming JSON responses to extract text content and usage information
+- **Codex**: Parses newline-delimited JSON events to extract text content and usage information
 - **Gemini CLI**: Processes plain text responses from the CLI tool
 
 ## Error Handling
@@ -263,8 +299,9 @@ CLI providers depend on external tools, so ensure:
 - CLI tools are properly installed and in your PATH
 - Authentication is maintained and valid
 - Subscription limits are not exceeded
+- For Codex: you're in a git repository, or set `CODEX_SKIP_GIT_CHECK=true`
 
 
 ---
 
-CLI providers offer a way to use existing AI tool subscriptions through Goose's interface, adding session management and workflow integration capabilities. They're particularly valuable for users with existing CLI subscriptions who want unified session management and recipe integration.
+CLI providers offer a way to use existing AI tool subscriptions through goose's interface, adding session management and workflow integration capabilities. They're particularly valuable for users with existing CLI subscriptions who want unified session management and recipe integration.

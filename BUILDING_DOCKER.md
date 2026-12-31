@@ -1,26 +1,26 @@
-# Building and Running Goose with Docker
+# Building and Running goose with Docker
 
-This guide covers building Docker images for Goose CLI for production use, CI/CD pipelines, and local development.
+This guide covers building Docker images for goose CLI for production use, CI/CD pipelines, and local development.
 
 ## Quick Start
 
 ### Using Pre-built Images
 
-The easiest way to use Goose with Docker is to pull the pre-built image from GitHub Container Registry:
+The easiest way to use goose with Docker is to pull the pre-built image from GitHub Container Registry:
 
 ```bash
 # Pull the latest image
-docker pull ghcr.io/block/goose:latest
+docker pull ghcr.io/aaif-goose/goose:latest
 
-# Run Goose CLI
-docker run --rm ghcr.io/block/goose:latest --version
+# Run goose CLI
+docker run --rm ghcr.io/aaif-goose/goose:latest --version
 
 # Run with LLM configuration
 docker run --rm \
   -e GOOSE_PROVIDER=openai \
   -e GOOSE_MODEL=gpt-4o \
   -e OPENAI_API_KEY=$OPENAI_API_KEY \
-  ghcr.io/block/goose:latest run -t "Hello, world!"
+  ghcr.io/aaif-goose/goose:latest run -t "Hello, world!"
 ```
 
 ## Building from Source
@@ -35,7 +35,7 @@ docker run --rm \
 
 1. Clone the repository:
 ```bash
-git clone https://github.com/block/goose.git
+git clone https://github.com/aaif-goose/goose.git
 cd goose
 ```
 
@@ -61,7 +61,7 @@ For multi-platform builds:
 docker buildx build --platform linux/amd64,linux/arm64 -t goose:multi .
 ```
 
-## Running Goose in Docker
+## Running goose in Docker
 
 ### CLI Mode
 
@@ -110,7 +110,7 @@ version: '3.8'
 
 services:
   goose:
-    image: ghcr.io/block/goose:latest
+    image: ghcr.io/aaif-goose/goose:latest
     environment:
       - GOOSE_PROVIDER=${GOOSE_PROVIDER:-openai}
       - GOOSE_MODEL=${GOOSE_MODEL:-gpt-4o}
@@ -135,7 +135,7 @@ docker-compose run --rm goose session
 
 ### Environment Variables
 
-The Docker image accepts all standard Goose environment variables:
+The Docker image accepts all standard goose environment variables:
 
 - `GOOSE_PROVIDER`: LLM provider (openai, anthropic, google, etc.)
 - `GOOSE_MODEL`: Model to use (gpt-4o, claude-sonnet-4, etc.)
@@ -163,7 +163,7 @@ docker run --rm \
   -c "apt-get update && apt-get install -y vim && goose --version"
 
 # Or create a custom Dockerfile
-FROM ghcr.io/block/goose:latest
+FROM ghcr.io/aaif-goose/goose:latest
 USER root
 RUN apt-get update && apt-get install -y \
     vim \
@@ -181,14 +181,14 @@ jobs:
   analyze:
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/block/goose:latest
+      image: ghcr.io/aaif-goose/goose:latest
       env:
         GOOSE_PROVIDER: openai
         GOOSE_MODEL: gpt-4o
         OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
     steps:
       - uses: actions/checkout@v4
-      - name: Run Goose analysis
+      - name: Run goose analysis
         run: |
           goose run -t "Review this codebase for security issues"
 ```
@@ -197,7 +197,7 @@ jobs:
 
 ```yaml
 analyze:
-  image: ghcr.io/block/goose:latest
+  image: ghcr.io/aaif-goose/goose:latest
   variables:
     GOOSE_PROVIDER: openai
     GOOSE_MODEL: gpt-4o
@@ -222,7 +222,7 @@ analyze:
 
 ### Included Tools
 
-The image includes essential tools for Goose operation:
+The image includes essential tools for goose operation:
 - `git` - Version control operations
 - `curl` - HTTP requests
 - `ca-certificates` - SSL/TLS support
@@ -298,7 +298,7 @@ For production deployments:
 
 Example production Dockerfile:
 ```dockerfile
-FROM ghcr.io/block/goose:v1.6.0
+FROM ghcr.io/aaif-goose/goose:v1.6.0
 # Add any additional tools needed for your use case
 USER root
 RUN apt-get update && apt-get install -y your-tools && rm -rf /var/lib/apt/lists/*
@@ -317,6 +317,6 @@ When contributing Docker-related changes:
 
 ## Related Documentation
 
-- [Goose in Docker Tutorial](documentation/docs/tutorials/goose-in-docker.md) - Step-by-step tutorial
-- [Installation Guide](https://block.github.io/goose/docs/getting-started/installation) - All installation methods
-- [Configuration Guide](https://block.github.io/goose/docs/guides/config-file) - Detailed configuration options
+- [goose in Docker Tutorial](documentation/docs/tutorials/goose-in-docker.md) - Step-by-step tutorial
+- [Installation Guide](https://goose-docs.ai/docs/getting-started/installation) - All installation methods
+- [Configuration Guide](https://goose-docs.ai/docs/guides/config-files) - Detailed configuration options

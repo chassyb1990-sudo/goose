@@ -3,9 +3,11 @@ pub mod server;
 #[cfg(test)]
 mod tests;
 
+use crate::config::Config;
 use anyhow::{anyhow, Result};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use rand::{distributions::Alphanumeric, Rng};
+use oi_kit_providers::openrouter::OPENROUTER_PROVIDER_NAME;
+use rand::{distr::Alphanumeric, RngExt};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -13,8 +15,7 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
-/// Default models for openrouter config configuration
-const OPENROUTER_DEFAULT_MODEL: &str = "anthropic/claude-sonnet-4";
+pub use self::PkceAuthFlow as OpenRouterAuth;
 
 const OPENROUTER_AUTH_URL: &str = "https://openrouter.ai/auth";
 const OPENROUTER_TOKEN_URL: &str = "https://openrouter.ai/api/v1/auth/keys";
@@ -42,7 +43,7 @@ struct TokenRequest {
 
 impl PkceAuthFlow {
     pub fn new() -> Result<Self> {
-        let code_verifier: String = rand::thread_rng()
+        let code_verifier: String = rand::rng()
             .sample_iter(&Alphanumeric)
             .take(128)
             .map(char::from)
@@ -159,17 +160,8 @@ impl PkceAuthFlow {
     }
 }
 
-pub use self::PkceAuthFlow as OpenRouterAuth;
-
-use crate::config::Config;
-use serde_json::Value;
-
 pub fn configure_openrouter(config: &Config, api_key: String) -> Result<()> {
-    config.set_secret("OPENROUTER_API_KEY", Value::String(api_key))?;
-    config.set_param("GOOSE_PROVIDER", Value::String("openrouter".to_string()))?;
-    config.set_param(
-        "GOOSE_MODEL",
-        Value::String(OPENROUTER_DEFAULT_MODEL.to_string()),
-    )?;
+    config.set_secret("OPENROUTER_API_KEY", &api_key)?;
+    crate::config::mark_provider_set_up(config, OPENROUTER_PROVIDER_NAME)?;
     Ok(())
 }

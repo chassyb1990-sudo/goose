@@ -1,122 +1,198 @@
-import React from 'react';
-import { Outlet, useNavigate, useLocation } from 'react-router-dom';
-import AppSidebar from '../GooseSidebar/AppSidebar';
-import { View, ViewOptions } from '../../utils/navigationUtils';
-import { AppWindowMac, AppWindow } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { IpcRendererEvent } from 'electron';
+import { Outlet, useLocation } from 'react-router';
+import { motion } from 'framer-motion';
+import { PanelLeft } from 'lucide-react';
+import { defineMessages, useIntl } from '../../i18n';
 import { Button } from '../ui/button';
-import { Sidebar, SidebarInset, SidebarProvider, SidebarTrigger, useSidebar } from '../ui/sidebar';
+import ChatSessionsContainer from '../ChatSessionsContainer';
+import { useChatContext } from '../../contexts/ChatContext';
+import { NavigationProvider, useNavigationContext } from './NavigationContext';
+import { Navigation } from './NavigationPanel';
+import { Z_INDEX } from './constants';
+import { cn } from '../../utils';
+import { UserInput } from '../../types/message';
+import type { LiveVoiceController } from '../../liveVoice/useLiveVoice';
 
-interface AppLayoutProps {
-  setIsGoosehintsModalOpen?: (isOpen: boolean) => void;
+const i18n = defineMessages({
+  openNavigation: {
+    id: 'appLayout.openNavigation',
+    defaultMessage: 'Open navigation',
+  },
+  collapseNavigation: {
+    id: 'appLayout.collapseNavigation',
+    defaultMessage: 'Collapse navigation',
+  },
+});
+
+interface AppLayoutContentProps {
+  activeSessions: Array<{
+    sessionId: string;
+    initialMessage?: UserInput;
+    noAutoSubmit?: boolean;
+  }>;
+  liveVoice: LiveVoiceController;
 }
 
-// Inner component that uses useSidebar within SidebarProvider context
-const AppLayoutContent: React.FC<AppLayoutProps> = ({ setIsGoosehintsModalOpen }) => {
-  const navigate = useNavigate();
+const AppLayoutContent: React.FC<AppLayoutContentProps> = ({ activeSessions, liveVoice }) => {
+  const intl = useIntl();
   const location = useLocation();
   const safeIsMacOS = (window?.electron?.platform || 'darwin') === 'darwin';
-  const { isMobile, openMobile } = useSidebar();
+  const chatContext = useChatContext();
+  const isOnPairRoute = location.pathname === '/pair';
+  const isOnSettingsRoute = location.pathname === '/settings';
 
-  // Calculate padding based on sidebar state and macOS
-  const headerPadding = safeIsMacOS ? 'pl-21' : 'pl-4';
-  // const headerPadding = '';
+  const [isFullScreen, setIsFullScreen] = useState(false);
 
-  // Hide buttons when mobile sheet is showing
-  const shouldHideButtons = isMobile && openMobile;
+  useEffect(() => {
+    if (!safeIsMacOS) return;
+    window.electron
+      .getIsFullScreen()
+      .then(setIsFullScreen)
+      .catch(() => {});
+    const handler = (_event: IpcRendererEvent, ...args: unknown[]) => {
+      setIsFullScreen(Boolean(args[0]));
+    };
+    return window.electron.on('fullscreen-change', handler);
+  }, [safeIsMacOS]);
 
-  const setView = (view: View, viewOptions?: ViewOptions) => {
-    // Convert view-based navigation to route-based navigation
-    switch (view) {
-      case 'chat':
-        navigate('/');
-        break;
-      case 'pair':
-        navigate('/pair');
-        break;
-      case 'settings':
-        navigate('/settings', { state: viewOptions });
-        break;
-      case 'extensions':
-        navigate('/extensions', { state: viewOptions });
-        break;
-      case 'sessions':
-        navigate('/sessions');
-        break;
-      case 'schedules':
-        navigate('/schedules');
-        break;
-      case 'recipes':
-        navigate('/recipes');
-        break;
-      case 'permission':
-        navigate('/permission', { state: viewOptions });
-        break;
-      case 'ConfigureProviders':
-        navigate('/configure-providers');
-        break;
-      case 'sharedSession':
-        navigate('/shared-session', { state: viewOptions });
-        break;
-      case 'recipeEditor':
-        navigate('/recipe-editor', { state: viewOptions });
-        break;
-      case 'welcome':
-        navigate('/welcome');
-        break;
-      default:
-        navigate('/');
-    }
-  };
+  const { isNavExpanded, setIsNavExpanded, navWidth, setNavWidth } = useNavigationContext();
+  const [isDragging, setIsDragging] = useState(false);
+  const isResizing = useRef(false);
+  const startX = useRef(0);
+  const startWidth = useRef(0);
 
-  const handleSelectSession = async (sessionId: string) => {
-    // Navigate to chat with session data
-    navigate('/', { state: { sessionId } });
-  };
+  const handleResizeMouseDown = useCallback(
+    (e: React.MouseEvent) => {
+      isResizing.current = true;
+      startX.current = e.clientX;
+      startWidth.current = navWidth;
+      setIsDragging(true);
+      e.preventDefault();
+    },
+    [navWidth]
+  );
 
-  const handleNewWindow = () => {
-    window.electron.createChatWindow(
-      undefined,
-      window.appConfig.get('GOOSE_WORKING_DIR') as string | undefined
+  useEffect(() => {
+    const handleMouseMove = (e: MouseEvent) => {
+      if (!isResizing.current) return;
+      setNavWidth(startWidth.current + (e.clientX - startX.current));
+    };
+    const handleMouseUp = () => {
+      if (isResizing.current) {
+        isResizing.current = false;
+        setIsDragging(false);
+      }
+    };
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
+    return () => {
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
+    };
+  }, [setNavWidth]);
+
+  if (!chatContext) {
+    throw new Error('AppLayoutContent must be used within ChatProvider');
+  }
+
+  const { setChat } = chatContext;
+
+  if (isOnSettingsRoute) {
+    return (
+      <div className="relative flex h-full w-full flex-1 bg-background-secondary">
+        <Outlet />
+        <div className="hidden">
+          <ChatSessionsContainer
+            setChat={setChat}
+            activeSessions={activeSessions}
+            liveVoice={liveVoice}
+          />
+        </div>
+      </div>
     );
-  };
+  }
+
+  const needsTrafficLightInset = safeIsMacOS && !isFullScreen;
+  const headerPadding = needsTrafficLightInset ? 'pl-[96px]' : 'pl-4';
+  const headerTop = needsTrafficLightInset ? 'top-[14px]' : 'top-[11px]';
+  const navToggleTitle = intl.formatMessage(
+    isNavExpanded ? i18n.collapseNavigation : i18n.openNavigation
+  );
 
   return (
-    <div className="flex flex-1 w-full relative animate-fade-in">
-      {!shouldHideButtons && (
-        <div className={`${headerPadding} absolute top-3 z-100 flex items-center`}>
-          <SidebarTrigger
-            className={`no-drag hover:border-border-strong hover:text-text-default hover:!bg-background-medium hover:scale-105`}
-          />
-          <Button
-            onClick={handleNewWindow}
-            className="no-drag hover:!bg-background-medium"
-            variant="ghost"
-            size="xs"
-            title="Start a new session in a new window"
-          >
-            {safeIsMacOS ? <AppWindowMac className="w-4 h-4" /> : <AppWindow className="w-4 h-4" />}
-          </Button>
+    <div className="flex flex-1 w-full h-full relative animate-fade-in bg-background-primary flex-row">
+      <div
+        style={{ zIndex: Z_INDEX.HEADER }}
+        className={cn('absolute flex items-center gap-1', headerPadding, headerTop, 'ml-1.5')}
+      >
+        <Button
+          onClick={() => setIsNavExpanded(!isNavExpanded)}
+          className="no-drag hover:!bg-background-tertiary"
+          variant="ghost"
+          size="xs"
+          title={navToggleTitle}
+          aria-label={navToggleTitle}
+        >
+          <PanelLeft className="w-5 h-5" />
+        </Button>
+      </div>
+
+      {/* Main content with navigation. Shared white canvas; the sidebar is a
+          rounded outlined card floating on it with breathing room. */}
+      <div className="flex flex-1 w-full h-full min-h-0 flex-row">
+        <motion.div
+          key="nav"
+          initial={false}
+          animate={{ width: isNavExpanded ? navWidth : 0 }}
+          transition={
+            isDragging ? { duration: 0 } : { type: 'spring', stiffness: 400, damping: 40 }
+          }
+          style={{ height: '100%' }}
+          className="relative flex-shrink-0 overflow-hidden h-full p-2"
+        >
+          <div className="w-full h-full overflow-hidden rounded-xl border border-border-primary">
+            <Navigation activeLiveVoiceSessionId={liveVoice.activeSessionId} />
+          </div>
+          {isNavExpanded && (
+            <div
+              className="absolute right-0 top-0 h-full w-2 cursor-col-resize hover:bg-border-primary/30 transition-colors"
+              onMouseDown={handleResizeMouseDown}
+            />
+          )}
+        </motion.div>
+
+        {/* Main content — no border / no card; just flows on the canvas. */}
+        <div className="flex-1 overflow-hidden min-h-0">
+          <Outlet />
+          {/* Always render ChatSessionsContainer to keep SSE connections alive.
+              When navigating away from /pair, hide it with CSS */}
+          <div className={isOnPairRoute ? 'contents' : 'hidden'}>
+            <ChatSessionsContainer
+              setChat={setChat}
+              activeSessions={activeSessions}
+              liveVoice={liveVoice}
+            />
+          </div>
         </div>
-      )}
-      <Sidebar variant="inset" collapsible="offcanvas">
-        <AppSidebar
-          onSelectSession={handleSelectSession}
-          setView={setView}
-          setIsGoosehintsModalOpen={setIsGoosehintsModalOpen}
-          currentPath={location.pathname}
-        />
-      </Sidebar>
-      <SidebarInset>
-        <Outlet />
-      </SidebarInset>
+      </div>
     </div>
   );
 };
 
-export const AppLayout: React.FC<AppLayoutProps> = ({ setIsGoosehintsModalOpen }) => {
+interface AppLayoutProps {
+  activeSessions: Array<{
+    sessionId: string;
+    initialMessage?: UserInput;
+    noAutoSubmit?: boolean;
+  }>;
+  liveVoice: LiveVoiceController;
+}
+
+export const AppLayout: React.FC<AppLayoutProps> = ({ activeSessions, liveVoice }) => {
   return (
-    <SidebarProvider>
-      <AppLayoutContent setIsGoosehintsModalOpen={setIsGoosehintsModalOpen} />
-    </SidebarProvider>
+    <NavigationProvider>
+      <AppLayoutContent activeSessions={activeSessions} liveVoice={liveVoice} />
+    </NavigationProvider>
   );
 };

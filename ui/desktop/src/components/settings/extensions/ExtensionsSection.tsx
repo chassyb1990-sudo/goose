@@ -3,26 +3,51 @@ import { Button } from '../../ui/button';
 import { Plus } from 'lucide-react';
 import { GPSIcon } from '../../ui/icons';
 import { useConfig, FixedExtensionEntry } from '../../ConfigContext';
+import { defineMessages, useIntl } from '../../../i18n';
 import ExtensionList from './subcomponents/ExtensionList';
 import ExtensionModal from './modal/ExtensionModal';
 import {
   createExtensionConfig,
   ExtensionFormData,
   extensionToFormData,
-  extractExtensionConfig,
   getDefaultFormData,
+  nameToKey,
 } from './utils';
 
-import { activateExtension, deleteExtension, toggleExtension, updateExtension } from './index';
-import { ExtensionConfig } from '../../../api/types.gen';
+import { activateExtensionDefault, deleteExtension, toggleExtensionDefault } from './index';
+import type { ExtensionConfig } from '../../../types/extensions';
+
+const i18n = defineMessages({
+  addCustomExtension: {
+    id: 'extensionsSection.addCustomExtension',
+    defaultMessage: 'Add custom extension',
+  },
+  browseExtensions: {
+    id: 'extensionsSection.browseExtensions',
+    defaultMessage: 'Browse extensions',
+  },
+  updateExtension: {
+    id: 'extensionsSection.updateExtension',
+    defaultMessage: 'Update Extension',
+  },
+  saveChanges: {
+    id: 'extensionsSection.saveChanges',
+    defaultMessage: 'Save Changes',
+  },
+  addExtension: {
+    id: 'extensionsSection.addExtension',
+    defaultMessage: 'Add Extension',
+  },
+});
 
 interface ExtensionSectionProps {
   deepLinkConfig?: ExtensionConfig;
   showEnvVars?: boolean;
-  hideButtons?: boolean;
+  hideButtons: boolean;
   disableConfiguration?: boolean;
-  customToggle?: (extension: FixedExtensionEntry) => Promise<boolean | void>;
   selectedExtensions?: string[]; // Add controlled state
+  onModalClose: (extensionName: string) => void;
+  searchTerm: string;
 }
 
 export default function ExtensionsSection({
@@ -30,10 +55,13 @@ export default function ExtensionsSection({
   showEnvVars,
   hideButtons,
   disableConfiguration,
-  customToggle,
   selectedExtensions = [],
+  onModalClose,
+  searchTerm,
 }: ExtensionSectionProps) {
-  const { getExtensions, addExtension, removeExtension, extensionsList } = useConfig();
+  const intl = useIntl();
+  const { getExtensions, addExtension, removeExtension, setExtensionEnabled, extensionsList } =
+    useConfig();
   const [selectedExtension, setSelectedExtension] = useState<FixedExtensionEntry | null>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -44,13 +72,11 @@ export default function ExtensionsSection({
     showEnvVars
   );
 
-  // Update deep link state when props change
   useEffect(() => {
     setDeepLinkConfigStateVar(deepLinkConfig);
     setShowEnvVarsStateVar(showEnvVars);
   }, [deepLinkConfig, showEnvVars]);
 
-  // Process extensions from context - this automatically updates when extensionsList changes
   const extensions = useMemo(() => {
     if (extensionsList.length === 0) return [];
 
@@ -80,32 +106,18 @@ export default function ExtensionsSection({
     await getExtensions(true); // Force refresh - this will update the context
   }, [getExtensions]);
 
-  const handleExtensionToggle = async (extension: FixedExtensionEntry) => {
-    if (customToggle) {
-      await customToggle(extension);
-      return true;
-    }
+  const handleExtensionToggle = async (extensionConfig: FixedExtensionEntry) => {
+    const toggleDirection = extensionConfig.enabled ? 'toggleOff' : 'toggleOn';
+    const configKey = extensionConfig.configKey ?? nameToKey(extensionConfig.name);
 
-    // If extension is enabled, we are trying to toggle if off, otherwise on
-    const toggleDirection = extension.enabled ? 'toggleOff' : 'toggleOn';
-    const extensionConfig = extractExtensionConfig(extension);
+    await toggleExtensionDefault({
+      toggle: toggleDirection,
+      extensionConfig: extensionConfig,
+      setEnabled: (enabled) => setExtensionEnabled(configKey, enabled),
+    });
 
-    // eslint-disable-next-line no-useless-catch
-    try {
-      await toggleExtension({
-        toggle: toggleDirection,
-        extensionConfig: extensionConfig,
-        addToConfig: addExtension,
-        toastOptions: { silent: false },
-      });
-
-      await fetchExtensions(); // Refresh the list after successful toggle
-      return true; // Indicate success
-    } catch (error) {
-      // Don't refresh the extension list on failure - this allows our visual state rollback to work
-      // The actual state in the config hasn't changed anyway
-      throw error; // Re-throw to let the ExtensionItem component know it failed
-    }
+    await fetchExtensions();
+    return true;
   };
 
   const handleConfigureClick = (extension: FixedExtensionEntry) => {
@@ -119,12 +131,17 @@ export default function ExtensionsSection({
 
     const extensionConfig = createExtensionConfig(formData);
     try {
-      await activateExtension({ addToConfig: addExtension, extensionConfig: extensionConfig });
-      // Immediately refresh the extensions list after successful activation
-      await fetchExtensions();
+      await activateExtensionDefault({
+        addToConfig: addExtension,
+        extensionConfig: extensionConfig,
+      });
     } catch (error) {
-      console.error('Failed to activate extension:', error);
+      console.error('Failed to add extension:', error);
+    } finally {
       await fetchExtensions();
+      setTimeout(() => {
+        onModalClose(formData.name);
+      }, 200);
     }
   };
 
@@ -141,33 +158,31 @@ export default function ExtensionsSection({
     const originalName = selectedExtension.name;
 
     try {
-      await updateExtension({
-        enabled: formData.enabled,
-        extensionConfig: extensionConfig,
-        addToConfig: addExtension,
-        removeFromConfig: removeExtension,
-        originalName: originalName,
+      if (originalName !== extensionConfig.name) {
+        await removeExtension(originalName);
+      }
+      await addExtension(extensionConfig.name, extensionConfig, formData.enabled, {
+        configKey: formData.configKey,
+        updatedEnvKeys: formData.envVars.filter(({ isEdited }) => isEdited).map(({ key }) => key),
       });
     } catch (error) {
       console.error('Failed to update extension:', error);
-      // We don't reopen the modal on failure
     } finally {
-      // Refresh the extensions list regardless of success or failure
       await fetchExtensions();
     }
   };
 
   const handleDeleteExtension = async (name: string) => {
-    // Close the modal immediately
     handleModalClose();
 
     try {
-      await deleteExtension({ name, removeFromConfig: removeExtension });
+      await deleteExtension({
+        name,
+        removeFromConfig: removeExtension,
+      });
     } catch (error) {
       console.error('Failed to delete extension:', error);
-      // We don't reopen the modal on failure
     } finally {
-      // Refresh the extensions list regardless of success or failure
       await fetchExtensions();
     }
   };
@@ -194,6 +209,7 @@ export default function ExtensionsSection({
           onToggle={handleExtensionToggle}
           onConfigure={handleConfigureClick}
           disableConfiguration={disableConfiguration}
+          searchTerm={searchTerm}
         />
 
         {!hideButtons && (
@@ -204,15 +220,15 @@ export default function ExtensionsSection({
               onClick={() => setIsAddModalOpen(true)}
             >
               <Plus className="h-4 w-4" />
-              Add custom extension
+              {intl.formatMessage(i18n.addCustomExtension)}
             </Button>
             <Button
               className="flex items-center gap-2 justify-center"
               variant="secondary"
-              onClick={() => window.open('https://block.github.io/goose/v1/extensions/', '_blank')}
+              onClick={() => window.open('https://goose-docs.ai/v1/extensions/', '_blank')}
             >
               <GPSIcon size={12} />
-              Browse extensions
+              {intl.formatMessage(i18n.browseExtensions)}
             </Button>
           </div>
         )}
@@ -220,12 +236,12 @@ export default function ExtensionsSection({
         {/* Modal for updating an existing extension */}
         {isModalOpen && selectedExtension && (
           <ExtensionModal
-            title="Update Extension"
+            title={intl.formatMessage(i18n.updateExtension)}
             initialData={extensionToFormData(selectedExtension)}
             onClose={handleModalClose}
             onSubmit={handleUpdateExtension}
             onDelete={handleDeleteExtension}
-            submitLabel="Save Changes"
+            submitLabel={intl.formatMessage(i18n.saveChanges)}
             modalType={'edit'}
           />
         )}
@@ -233,11 +249,11 @@ export default function ExtensionsSection({
         {/* Modal for adding a new extension */}
         {isAddModalOpen && (
           <ExtensionModal
-            title="Add custom extension"
+            title={intl.formatMessage(i18n.addCustomExtension)}
             initialData={getDefaultFormData()}
             onClose={handleModalClose}
             onSubmit={handleAddExtension}
-            submitLabel="Add Extension"
+            submitLabel={intl.formatMessage(i18n.addExtension)}
             modalType={'add'}
           />
         )}
@@ -245,14 +261,14 @@ export default function ExtensionsSection({
         {/* Modal for adding extension from deeplink*/}
         {deepLinkConfigStateVar && showEnvVarsStateVar && (
           <ExtensionModal
-            title="Add custom extension"
+            title={intl.formatMessage(i18n.addCustomExtension)}
             initialData={extensionToFormData({
               ...deepLinkConfig,
               enabled: true,
             } as FixedExtensionEntry)}
             onClose={handleModalClose}
             onSubmit={handleAddExtension}
-            submitLabel="Add Extension"
+            submitLabel={intl.formatMessage(i18n.addExtension)}
             modalType={'add'}
           />
         )}

@@ -1,313 +1,275 @@
-use anyhow::Result;
-use async_stream::try_stream;
-use async_trait::async_trait;
-use futures::TryStreamExt;
-use serde_json::{json, Value};
-use std::io;
-use tokio::pin;
-use tokio_stream::StreamExt;
-use tokio_util::codec::{FramedRead, LinesCodec};
-use tokio_util::io::StreamReader;
-
 use super::api_client::{ApiClient, AuthMethod};
-use super::base::{ConfigKey, MessageStream, Provider, ProviderMetadata, ProviderUsage, Usage};
-use super::errors::ProviderError;
-use super::formats::openai::response_to_streaming_message;
-use super::retry::ProviderRetry;
-use super::utils::{
-    emit_debug_trace, get_model, handle_response_google_compat, handle_response_openai_compat,
-    handle_status_openai_compat, is_google_model,
+use super::base::{ConfigKey, MessageStream, Provider, ProviderDef, ProviderMetadata};
+use super::openai_compatible::{
+    handle_response_openai_compat, handle_status, map_http_error_to_provider_error,
+    stream_openai_compat,
 };
-use crate::config::signup_tetrate::TETRATE_DEFAULT_MODEL;
+use super::retry::ProviderRetry;
 use crate::conversation::message::Message;
-use crate::impl_provider_default;
-use crate::model::ModelConfig;
-use crate::providers::formats::openai::{create_request, get_usage, response_to_message};
-use rmcp::model::Tool;
+use anyhow::Result;
+use async_trait::async_trait;
+use futures::future::BoxFuture;
+use oi_kit_providers::errors::ProviderError;
+use oi_kit_providers::images::ImageFormat;
 
-// Tetrate Agent Router Service can run many models, we suggest the default
-pub const TETRATE_KNOWN_MODELS: &[&str] = &[
-    "claude-opus-4-1",
-    "claude-3-7-sonnet-latest",
-    "claude-sonnet-4-20250514",
-    "gemini-2.5-pro",
-    "gemini-2.0-flash",
-    "gemini-2.0-flash-lite",
-    "gpt-5",
-    "gpt-5-mini",
-    "gpt-5-nano",
-    "gpt-4.1",
-];
+use oi_kit_providers::formats::openai::create_request;
+use oi_kit_providers::model::ModelConfig;
+use oi_kit_providers::request_log::{start_log, LoggerHandleExt};
+use rmcp::model::Tool;
+use serde_json::Value;
+
+pub const TETRATE_PROVIDER_NAME: &str = "tetrate";
 pub const TETRATE_DOC_URL: &str = "https://router.tetrate.ai";
+pub const TETRATE_BILLING_URL: &str = "https://router.tetrate.ai/billing";
 
 #[derive(serde::Serialize)]
 pub struct TetrateProvider {
     #[serde(skip)]
     api_client: ApiClient,
-    model: ModelConfig,
     supports_streaming: bool,
+    #[serde(skip)]
+    name: String,
 }
 
-impl_provider_default!(TetrateProvider);
-
 impl TetrateProvider {
-    pub fn from_env(model: ModelConfig) -> Result<Self> {
+    pub async fn from_env(
+        tls_config: Option<crate::providers::api_client::TlsConfig>,
+    ) -> Result<Self> {
         let config = crate::config::Config::global();
         let api_key: String = config.get_secret("TETRATE_API_KEY")?;
-        // API host for LLM endpoints (/v1/chat/completions, /v1/models)
         let host: String = config
             .get_param("TETRATE_HOST")
             .unwrap_or_else(|_| "https://api.router.tetrate.ai".to_string());
 
         let auth = AuthMethod::BearerToken(api_key);
-        let api_client = ApiClient::new(host, auth)?
-            .with_header("HTTP-Referer", "https://block.github.io/goose")?
-            .with_header("X-Title", "Goose")?;
+        let api_client = ApiClient::new_with_tls(host, auth, tls_config)?
+            .with_request_builder(crate::session_context::session_id_request_builder())
+            .with_header("HTTP-Referer", "https://goose-docs.ai")?
+            .with_header("X-Title", "goose")?;
 
         Ok(Self {
             api_client,
-            model,
             supports_streaming: true,
+            name: TETRATE_PROVIDER_NAME.to_string(),
         })
     }
 
-    async fn post(&self, payload: &Value) -> Result<Value, ProviderError> {
-        let response = self
-            .api_client
-            .response_post("v1/chat/completions", payload)
-            .await?;
-
-        // Handle Google-compatible model responses differently
-        if is_google_model(payload) {
-            return handle_response_google_compat(response).await;
+    fn enrich_credits_error(err: ProviderError) -> ProviderError {
+        match err {
+            ProviderError::CreditsExhausted { details, .. } => ProviderError::CreditsExhausted {
+                details,
+                top_up_url: Some(TETRATE_BILLING_URL.to_string()),
+            },
+            other => other,
         }
+    }
 
-        // For OpenAI-compatible models, parse the response body to JSON
-        let response_body = handle_response_openai_compat(response)
-            .await
-            .map_err(|e| ProviderError::RequestFailed(format!("Failed to parse response: {e}")))?;
-
-        let _debug = format!(
-            "Tetrate Agent Router Service request with payload: {} and response: {}",
-            serde_json::to_string_pretty(payload).unwrap_or_else(|_| "Invalid JSON".to_string()),
-            serde_json::to_string_pretty(&response_body)
-                .unwrap_or_else(|_| "Invalid JSON".to_string())
-        );
-
-        // Tetrate Agent Router Service can return errors in 200 OK responses, so we have to check for errors explicitly
-        if let Some(error_obj) = response_body.get("error") {
-            // If there's an error object, extract the error message and code
-            let error_message = error_obj
-                .get("message")
-                .and_then(|m| m.as_str())
-                .unwrap_or("Unknown Tetrate Agent Router Service error");
-
-            let error_code = error_obj.get("code").and_then(|c| c.as_u64()).unwrap_or(0);
-
-            // Check for context length errors in the error message
-            if error_code == 400 && error_message.contains("maximum context length") {
-                return Err(ProviderError::ContextLengthExceeded(
-                    error_message.to_string(),
-                ));
-            }
-
-            // Return appropriate error based on the error code
-            match error_code {
-                401 | 403 => return Err(ProviderError::Authentication(error_message.to_string())),
-                429 => return Err(ProviderError::RateLimitExceeded(error_message.to_string())),
-                500 | 503 => return Err(ProviderError::ServerError(error_message.to_string())),
-                _ => return Err(ProviderError::RequestFailed(error_message.to_string())),
-            }
-        }
-
-        // No error detected, return the response body
-        Ok(response_body)
+    fn error_from_tetrate_error_payload(payload: Value, url: &str) -> ProviderError {
+        let code = payload
+            .get("error")
+            .and_then(|e| e.get("code"))
+            .and_then(|c| c.as_u64())
+            .unwrap_or(500) as u16;
+        let status = reqwest::StatusCode::from_u16(code)
+            .unwrap_or(reqwest::StatusCode::INTERNAL_SERVER_ERROR);
+        Self::enrich_credits_error(map_http_error_to_provider_error(status, Some(payload), url))
     }
 }
 
-#[async_trait]
-impl Provider for TetrateProvider {
+impl oi_kit_providers::base::ProviderDescriptor for TetrateProvider {
     fn metadata() -> ProviderMetadata {
         ProviderMetadata::new(
-            "tetrate",
+            TETRATE_PROVIDER_NAME,
             "Tetrate Agent Router Service",
             "Enterprise router for AI models",
-            TETRATE_DEFAULT_MODEL,
-            TETRATE_KNOWN_MODELS.to_vec(),
             TETRATE_DOC_URL,
             vec![
-                ConfigKey::new("TETRATE_API_KEY", true, true, None),
+                ConfigKey::new("TETRATE_API_KEY", true, true, None, true),
                 ConfigKey::new(
                     "TETRATE_HOST",
                     false,
                     false,
                     Some("https://api.router.tetrate.ai"),
+                    false,
                 ),
             ],
         )
     }
+}
 
-    fn get_model_config(&self) -> ModelConfig {
-        self.model.clone()
+impl ProviderDef for TetrateProvider {
+    type Provider = Self;
+
+    fn from_env(
+        _extensions: Vec<crate::config::ExtensionConfig>,
+        tls_config: Option<crate::providers::api_client::TlsConfig>,
+    ) -> BoxFuture<'static, Result<Self::Provider>> {
+        Box::pin(Self::from_env(tls_config))
+    }
+}
+
+#[async_trait]
+impl Provider for TetrateProvider {
+    fn get_name(&self) -> &str {
+        &self.name
     }
 
-    #[tracing::instrument(
-        skip(self, model_config, system, messages, tools),
-        fields(model_config, input, output, input_tokens, output_tokens, total_tokens)
-    )]
-    async fn complete_with_model(
+    async fn stream(
         &self,
         model_config: &ModelConfig,
         system: &str,
         messages: &[Message],
         tools: &[Tool],
-    ) -> Result<(Message, ProviderUsage), ProviderError> {
-        // Create the base payload using the provided model_config
+    ) -> Result<MessageStream, ProviderError> {
         let payload = create_request(
             model_config,
             system,
             messages,
             tools,
-            &super::utils::ImageFormat::OpenAi,
+            &ImageFormat::OpenAi,
+            true,
         )?;
 
-        // Make request
+        let mut log = start_log(model_config, &payload)?;
+
         let response = self
             .with_retry(|| async {
-                let payload_clone = payload.clone();
-                self.post(&payload_clone).await
-            })
-            .await?;
+                let resp = self
+                    .api_client
+                    .request("v1/chat/completions")
+                    .model_headers(model_config)?
+                    .streaming(true)
+                    .response_post(&payload)
+                    .await?;
+                let resp = handle_status(resp)
+                    .await
+                    .map_err(Self::enrich_credits_error)?;
 
-        // Parse response
-        let message = response_to_message(&response)?;
-        let usage = response.get("usage").map(get_usage).unwrap_or_else(|| {
-            tracing::debug!("Failed to get usage data");
-            Usage::default()
-        });
-        let model = get_model(&response);
-        emit_debug_trace(model_config, &payload, &response, &usage);
-        Ok((message, ProviderUsage::new(model, usage)))
+                let is_json = resp
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .map(|v| v.to_ascii_lowercase())
+                    .is_some_and(|v| v.contains("json"));
+
+                if is_json {
+                    let body = oi_kit_providers::http_status::read_error_body(resp)
+                        .await
+                        .unwrap_or_default();
+                    if let Ok(payload) = serde_json::from_str::<serde_json::Value>(&body) {
+                        if payload.get("error").is_some() {
+                            return Err(Self::error_from_tetrate_error_payload(
+                                payload,
+                                "v1/chat/completions",
+                            ));
+                        }
+                    }
+
+                    return Err(ProviderError::ExecutionError(format!(
+                        "Expected streaming response but received non-streaming payload: {body}"
+                    )));
+                }
+
+                Ok(resp)
+            })
+            .await
+            .inspect_err(|e| {
+                let _ = log.error(e);
+            })?;
+
+        stream_openai_compat(response, log)
     }
 
-    async fn stream(
-        &self,
-        system: &str,
-        messages: &[Message],
-        tools: &[Tool],
-    ) -> Result<MessageStream, ProviderError> {
-        let mut payload = create_request(
-            &self.model,
-            system,
-            messages,
-            tools,
-            &super::utils::ImageFormat::OpenAi,
-        )?;
-
-        // Enable streaming
-        payload["stream"] = json!(true);
-        payload["stream_options"] = json!({
-            "include_usage": true,
-        });
-
+    /// Fetch supported models from Tetrate Agent Router Service API
+    async fn fetch_supported_models(&self) -> Result<Vec<String>, ProviderError> {
         let response = self
             .api_client
-            .response_post("v1/chat/completions", &payload)
-            .await?;
+            .response_get("v1/models")
+            .await
+            .map_err(|e| ProviderError::RequestFailed(e.to_string()))?;
+        let json = handle_response_openai_compat(response).await?;
 
-        let response = handle_status_openai_compat(response).await?;
-        let stream = response.bytes_stream().map_err(io::Error::other);
-        let model_config = self.model.clone();
-
-        Ok(Box::pin(try_stream! {
-            let stream_reader = StreamReader::new(stream);
-            let framed = FramedRead::new(stream_reader, LinesCodec::new()).map_err(anyhow::Error::from);
-
-            let message_stream = response_to_streaming_message(framed);
-            pin!(message_stream);
-            while let Some(message) = message_stream.next().await {
-                let (message, usage) = message.map_err(|e| ProviderError::RequestFailed(format!("Stream decode error: {}", e)))?;
-                emit_debug_trace(&model_config, &payload, &message, &usage.as_ref().map(|f| f.usage).unwrap_or_default());
-                yield (message, usage);
-            }
-        }))
-    }
-
-    /// Fetch supported models from Tetrate Agent Router Service API (only models with tool support)
-    async fn fetch_supported_models(&self) -> Result<Option<Vec<String>>, ProviderError> {
-        // Use the existing api_client which already has authentication configured
-        let response = match self.api_client.response_get("v1/models").await {
-            Ok(response) => response,
-            Err(e) => {
-                tracing::warn!("Failed to fetch models from Tetrate Agent Router Service API: {}, falling back to manual model entry", e);
-                return Ok(None);
-            }
-        };
-
-        // Handle JSON parsing failures gracefully
-        let json: serde_json::Value = match response.json().await {
-            Ok(json) => json,
-            Err(e) => {
-                tracing::warn!("Failed to parse Tetrate Agent Router Service API response as JSON: {}, falling back to manual model entry", e);
-                return Ok(None);
-            }
-        };
-
-        // Check for error in response
-        if let Some(err_obj) = json.get("error") {
-            let msg = err_obj
-                .get("message")
-                .and_then(|v| v.as_str())
-                .unwrap_or("unknown error");
-            tracing::warn!(
-                "Tetrate Agent Router Service API returned an error: {}",
-                msg
-            );
-            return Ok(None);
+        // Tetrate can return errors in 200 OK responses, so check explicitly
+        if json.get("error").is_some() {
+            return Err(Self::error_from_tetrate_error_payload(json, "v1/models"));
         }
 
-        // The response format from /v1/models is expected to be OpenAI-compatible
-        // It should have a "data" field with an array of model objects
-        let data = json.get("data").and_then(|v| v.as_array()).ok_or_else(|| {
-            ProviderError::UsageError("Missing data field in JSON response".into())
+        let arr = json.get("data").and_then(|v| v.as_array()).ok_or_else(|| {
+            ProviderError::RequestFailed("Missing 'data' array in models response".to_string())
         })?;
-
-        let mut models: Vec<String> = data
+        let mut models: Vec<String> = arr
             .iter()
-            .filter_map(|model| {
-                // Get the model ID
-                let id = model.get("id").and_then(|v| v.as_str())?;
-
-                // Check if the model supports computer_use (which indicates tool/function support)
-                // The Tetrate API uses "supports_computer_use" instead of "supported_parameters"
-                let supports_computer_use = model
-                    .get("supports_computer_use")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-
-                if supports_computer_use {
-                    Some(id.to_string())
-                } else {
-                    tracing::debug!(
-                        "Model '{}' does not support computer_use (tool support), skipping",
-                        id
-                    );
-                    None
-                }
-            })
+            .filter_map(|m| m.get("id").and_then(|v| v.as_str()).map(str::to_string))
             .collect();
-
-        // If no models with tool support were found, fall back to manual entry
-        if models.is_empty() {
-            tracing::warn!("No models with tool support found in Tetrate Agent Router Service API response, falling back to manual model entry");
-            return Ok(None);
-        }
-
         models.sort();
-        Ok(Some(models))
+        Ok(models)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn enrich_adds_dashboard_url() {
+        let err = ProviderError::CreditsExhausted {
+            details: "out of credits".to_string(),
+            top_up_url: None,
+        };
+        match TetrateProvider::enrich_credits_error(err) {
+            ProviderError::CreditsExhausted { top_up_url, .. } => {
+                assert_eq!(
+                    top_up_url.as_deref(),
+                    Some("https://router.tetrate.ai/billing")
+                );
+            }
+            _ => panic!("Expected CreditsExhausted variant"),
+        }
     }
 
-    fn supports_streaming(&self) -> bool {
-        self.supports_streaming
+    #[test]
+    fn enrich_passes_through_other_errors() {
+        let err = ProviderError::ServerError("boom".to_string());
+        assert!(matches!(
+            TetrateProvider::enrich_credits_error(err),
+            ProviderError::ServerError(_)
+        ));
+    }
+
+    #[test]
+    fn error_payload_maps_credits_and_adds_billing_url() {
+        let payload = json!({
+            "error": {
+                "code": 402,
+                "message": "Insufficient credits"
+            }
+        });
+        match TetrateProvider::error_from_tetrate_error_payload(payload, "test") {
+            ProviderError::CreditsExhausted {
+                details,
+                top_up_url,
+            } => {
+                assert!(details.contains("Insufficient credits"));
+                assert_eq!(top_up_url.as_deref(), Some(TETRATE_BILLING_URL));
+            }
+            other => panic!("Expected CreditsExhausted, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn error_payload_maps_authentication() {
+        let payload = json!({
+            "error": {
+                "code": 401,
+                "message": "Invalid API key"
+            }
+        });
+        match TetrateProvider::error_from_tetrate_error_payload(payload, "test") {
+            ProviderError::Authentication(msg) => {
+                assert!(msg.contains("Invalid API key"));
+            }
+            other => panic!("Expected Authentication, got {other:?}"),
+        }
     }
 }

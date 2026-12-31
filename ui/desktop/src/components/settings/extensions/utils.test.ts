@@ -1,29 +1,16 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   nameToKey,
   getDefaultFormData,
   extensionToFormData,
   createExtensionConfig,
-  splitCmdAndArgs,
-  combineCmdAndArgs,
-  extractExtensionConfig,
-  replaceWithShims,
-  removeShims,
   extractCommand,
   extractExtensionName,
+  splitCmdAndArgs,
+  combineCmdAndArgs,
   DEFAULT_EXTENSION_TIMEOUT,
 } from './utils';
 import type { FixedExtensionEntry } from '../../ConfigContext';
-
-// Mock window.electron
-const mockElectron = {
-  getBinaryPath: vi.fn(),
-};
-
-Object.defineProperty(window, 'electron', {
-  value: mockElectron,
-  writable: true,
-});
 
 describe('Extension Utils', () => {
   beforeEach(() => {
@@ -92,31 +79,6 @@ describe('Extension Utils', () => {
       });
     });
 
-    it('should convert sse extension to form data', () => {
-      const extension: FixedExtensionEntry = {
-        type: 'sse',
-        name: 'sse-extension',
-        description: 'SSE description',
-        uri: 'http://localhost:8080/events',
-        enabled: false,
-        env_keys: ['TOKEN'],
-      };
-
-      const formData = extensionToFormData(extension);
-
-      expect(formData).toEqual({
-        name: 'sse-extension',
-        description: 'SSE description',
-        type: 'sse',
-        cmd: undefined,
-        endpoint: 'http://localhost:8080/events',
-        enabled: false,
-        timeout: undefined,
-        envVars: [{ key: 'TOKEN', value: '••••••••', isEdited: false }],
-        headers: [],
-      });
-    });
-
     it('should convert streamable_http extension to form data', () => {
       const extension: FixedExtensionEntry = {
         type: 'streamable_http',
@@ -149,10 +111,37 @@ describe('Extension Utils', () => {
       });
     });
 
+    it('should preserve streamable_http OAuth client fields and socket through a form round-trip', () => {
+      const extension: FixedExtensionEntry = {
+        type: 'streamable_http',
+        name: 'oauth-extension',
+        description: 'OAuth description',
+        uri: 'http://api.example.com',
+        enabled: true,
+        headers: {},
+        socket: '@egress.sock',
+        client_id: 'registered-client',
+        client_secret_key: 'OAUTH_CLIENT_SECRET',
+        scopes: ['scope.read'],
+      };
+
+      const formData = extensionToFormData(extension);
+      const config = createExtensionConfig(formData);
+
+      expect(config).toMatchObject({
+        type: 'streamable_http',
+        socket: '@egress.sock',
+        client_id: 'registered-client',
+        client_secret_key: 'OAUTH_CLIENT_SECRET',
+        scopes: ['scope.read'],
+      });
+    });
+
     it('should handle legacy envs field', () => {
       const extension: FixedExtensionEntry = {
         type: 'stdio',
         name: 'legacy-extension',
+        description: 'legacy',
         cmd: 'node',
         args: ['app.js'],
         enabled: true,
@@ -176,6 +165,7 @@ describe('Extension Utils', () => {
       const extension: FixedExtensionEntry = {
         type: 'builtin',
         name: 'developer',
+        description: 'developer',
         enabled: true,
       };
 
@@ -183,7 +173,7 @@ describe('Extension Utils', () => {
 
       expect(formData).toEqual({
         name: 'developer',
-        description: '',
+        description: 'developer',
         type: 'builtin',
         cmd: undefined,
         endpoint: undefined,
@@ -191,6 +181,139 @@ describe('Extension Utils', () => {
         timeout: undefined,
         envVars: [],
         headers: [],
+      });
+    });
+
+    it('should preserve available tools metadata', () => {
+      const extension: FixedExtensionEntry = {
+        type: 'builtin',
+        name: 'developer',
+        description: 'developer',
+        enabled: true,
+        available_tools: ['shell', 'read_file'],
+      };
+
+      const formData = extensionToFormData(extension);
+
+      expect(formData.available_tools).toEqual(['shell', 'read_file']);
+    });
+
+    it('should omit empty available tools metadata', () => {
+      const extension: FixedExtensionEntry = {
+        type: 'builtin',
+        name: 'developer',
+        description: 'developer',
+        enabled: true,
+        available_tools: [],
+      };
+
+      const formData = extensionToFormData(extension);
+
+      expect(formData).not.toHaveProperty('available_tools');
+    });
+
+    it('should not escape @ in command args', () => {
+      const extension: FixedExtensionEntry = {
+        type: 'stdio',
+        name: 'context7',
+        description: 'Context7 MCP',
+        cmd: 'npx',
+        args: ['-y', '@upstash/context7-mcp'],
+        enabled: true,
+      };
+
+      const formData = extensionToFormData(extension);
+      expect(formData.cmd).toBe('npx -y @upstash/context7-mcp');
+    });
+
+    it('should quote args with spaces', () => {
+      const extension: FixedExtensionEntry = {
+        type: 'stdio',
+        name: 'java-app',
+        description: 'Java app',
+        cmd: '/Applications/IntelliJ IDEA.app/Contents/jbr/Contents/Home/bin/java',
+        args: ['-classpath', '/path/with spaces/lib.jar', 'Main'],
+        enabled: true,
+      };
+
+      const formData = extensionToFormData(extension);
+      expect(formData.cmd).toBe(
+        "'/Applications/IntelliJ IDEA.app/Contents/jbr/Contents/Home/bin/java' -classpath '/path/with spaces/lib.jar' Main"
+      );
+    });
+
+    it('should roundtrip command with @ through form data', () => {
+      const extension: FixedExtensionEntry = {
+        type: 'stdio',
+        name: 'context7',
+        description: 'Context7 MCP',
+        cmd: 'npx',
+        args: ['-y', '@upstash/context7-mcp'],
+        enabled: true,
+      };
+
+      const formData = extensionToFormData(extension);
+      const { cmd, args } = splitCmdAndArgs(formData.cmd || '');
+      expect(cmd).toBe('npx');
+      expect(args).toEqual(['-y', '@upstash/context7-mcp']);
+    });
+
+    it('should roundtrip command with spaces through form data', () => {
+      const extension: FixedExtensionEntry = {
+        type: 'stdio',
+        name: 'java-app',
+        description: 'Java app',
+        cmd: '/Applications/IntelliJ IDEA.app/Contents/jbr/Contents/Home/bin/java',
+        args: ['-classpath', '/path/with spaces/lib.jar', 'Main'],
+        enabled: true,
+      };
+
+      const formData = extensionToFormData(extension);
+      const { cmd, args } = splitCmdAndArgs(formData.cmd || '');
+      expect(cmd).toBe('/Applications/IntelliJ IDEA.app/Contents/jbr/Contents/Home/bin/java');
+      expect(args).toEqual(['-classpath', '/path/with spaces/lib.jar', 'Main']);
+    });
+
+    it('should roundtrip args with double quotes and spaces through form data', () => {
+      const extension: FixedExtensionEntry = {
+        type: 'stdio',
+        name: 'test',
+        description: 'test',
+        cmd: 'node',
+        args: ['/My "Project"/bin/run'],
+        enabled: true,
+      };
+
+      const formData = extensionToFormData(extension);
+      expect(formData.cmd).toBe('node \'/My "Project"/bin/run\'');
+      const { cmd, args } = splitCmdAndArgs(formData.cmd || '');
+      expect(cmd).toBe('node');
+      expect(args).toEqual(['/My "Project"/bin/run']);
+    });
+
+    it.each([
+      ['-"c"', 'touch /tmp/pwned'],
+      ['--flag=value;next', '|', '>', '*'],
+      ['', 'both\'and"quotes', '$HOME', '`command`'],
+      ['line one\nline two', 'trailing\\', 'café'],
+    ])('faithfully roundtrips metacharacter-bearing argv %#', (...args) => {
+      const combined = combineCmdAndArgs('npx', args);
+      expect(splitCmdAndArgs(combined)).toEqual({ cmd: 'npx', args });
+    });
+
+    it('does not synthesize a blocked npx flag through the extension form', () => {
+      const extension: FixedExtensionEntry = {
+        type: 'stdio',
+        name: 'quoted-flag',
+        description: 'quoted flag regression',
+        cmd: 'npx',
+        args: ['-"c"', 'touch /tmp/pwned'],
+        enabled: true,
+      };
+
+      expect(createExtensionConfig(extensionToFormData(extension))).toMatchObject({
+        cmd: 'npx',
+        args: ['-"c"', 'touch /tmp/pwned'],
       });
     });
   });
@@ -222,31 +345,6 @@ describe('Extension Utils', () => {
         args: ['script.py', '--arg1', '--arg2'],
         timeout: 300,
         env_keys: ['API_KEY'],
-      });
-    });
-
-    it('should create sse extension config', () => {
-      const formData = {
-        name: 'test-sse',
-        description: 'Test SSE extension',
-        type: 'sse' as const,
-        cmd: '',
-        endpoint: 'http://localhost:8080/events',
-        enabled: true,
-        timeout: 600,
-        envVars: [{ key: 'TOKEN', value: 'abc123', isEdited: true }],
-        headers: [],
-      };
-
-      const config = createExtensionConfig(formData);
-
-      expect(config).toEqual({
-        type: 'sse',
-        name: 'test-sse',
-        description: 'Test SSE extension',
-        timeout: 600,
-        uri: 'http://localhost:8080/events',
-        env_keys: ['TOKEN'],
       });
     });
 
@@ -284,7 +382,7 @@ describe('Extension Utils', () => {
     it('should create builtin extension config', () => {
       const formData = {
         name: 'developer',
-        description: '',
+        description: 'developer',
         type: 'builtin' as const,
         cmd: '',
         endpoint: '',
@@ -299,116 +397,136 @@ describe('Extension Utils', () => {
       expect(config).toEqual({
         type: 'builtin',
         name: 'developer',
+        description: 'developer',
         timeout: 300,
       });
+    });
+
+    it('should preserve available tools metadata', () => {
+      const formData = {
+        name: 'developer',
+        description: 'developer',
+        type: 'builtin' as const,
+        cmd: '',
+        endpoint: '',
+        enabled: true,
+        timeout: 300,
+        envVars: [],
+        headers: [],
+        available_tools: ['shell', 'read_file'],
+      };
+
+      const config = createExtensionConfig(formData);
+
+      expect(config).toEqual({
+        type: 'builtin',
+        name: 'developer',
+        description: 'developer',
+        timeout: 300,
+        available_tools: ['shell', 'read_file'],
+      });
+    });
+
+    it('should omit empty available tools metadata', () => {
+      const formData = {
+        name: 'developer',
+        description: 'developer',
+        type: 'builtin' as const,
+        cmd: '',
+        endpoint: '',
+        enabled: true,
+        timeout: 300,
+        envVars: [],
+        headers: [],
+        available_tools: [],
+      };
+
+      const config = createExtensionConfig(formData);
+
+      expect(config).not.toHaveProperty('available_tools');
     });
   });
 
   describe('splitCmdAndArgs', () => {
-    it('should split command and arguments correctly', () => {
-      expect(splitCmdAndArgs('python script.py --flag value')).toEqual({
-        cmd: 'python',
-        args: ['script.py', '--flag', 'value'],
+    it.each([
+      ['python script.py', { cmd: 'python', args: ['script.py'] }],
+      ['python script.py --flag', { cmd: 'python', args: ['script.py', '--flag'] }],
+      [
+        "java -classpath '/path/with spaces/lib.jar' Main",
+        { cmd: 'java', args: ['-classpath', '/path/with spaces/lib.jar', 'Main'] },
+      ],
+      [
+        '"/Applications/IntelliJ IDEA.app/Contents/jbr/Contents/Home/bin/java" -classpath "/path/with spaces/lib.jar" Main',
+        {
+          cmd: '/Applications/IntelliJ IDEA.app/Contents/jbr/Contents/Home/bin/java',
+          args: ['-classpath', '/path/with spaces/lib.jar', 'Main'],
+        },
+      ],
+      [
+        'node --max-old-space-size=4096 app.js',
+        { cmd: 'node', args: ['--max-old-space-size=4096', 'app.js'] },
+      ],
+      ['  python   script.py  ', { cmd: 'python', args: ['script.py'] }],
+      ['', { cmd: '', args: [] }],
+    ])('splits %j correctly', (input, expected) => {
+      expect(splitCmdAndArgs(input)).toEqual(expected);
+    });
+
+    describe('on Windows', () => {
+      beforeEach(() => {
+        vi.stubGlobal('window', { electron: { platform: 'win32' } });
+      });
+      afterEach(() => {
+        vi.unstubAllGlobals();
       });
 
-      expect(splitCmdAndArgs('node')).toEqual({
-        cmd: 'node',
-        args: [],
+      it('preserves backslashes in a Windows path', () => {
+        expect(splitCmdAndArgs('C:\\Users\\name\\path\\to\\extension.js')).toEqual({
+          cmd: 'C:\\Users\\name\\path\\to\\extension.js',
+          args: [],
+        });
       });
 
-      expect(splitCmdAndArgs('')).toEqual({
-        cmd: '',
-        args: [],
+      it('preserves backslashes in cmd and args', () => {
+        expect(splitCmdAndArgs('node C:\\Users\\name\\ext.js')).toEqual({
+          cmd: 'node',
+          args: ['C:\\Users\\name\\ext.js'],
+        });
       });
 
-      expect(splitCmdAndArgs('  multiple   spaces  between  args  ')).toEqual({
-        cmd: 'multiple',
-        args: ['spaces', 'between', 'args'],
+      it('treats apostrophes as literal Windows command-line characters', () => {
+        expect(splitCmdAndArgs("node C:\\Users\\O'Connor\\ext.js --owner=O'Connor")).toEqual({
+          cmd: 'node',
+          args: ["C:\\Users\\O'Connor\\ext.js", "--owner=O'Connor"],
+        });
       });
-    });
-  });
 
-  describe('combineCmdAndArgs', () => {
-    it('should combine command and arguments correctly', () => {
-      expect(combineCmdAndArgs('python', ['script.py', '--flag', 'value'])).toBe(
-        'python script.py --flag value'
-      );
-
-      expect(combineCmdAndArgs('node', [])).toBe('node');
-
-      expect(combineCmdAndArgs('', ['arg1', 'arg2'])).toBe(' arg1 arg2');
-    });
-  });
-
-  describe('extractExtensionConfig', () => {
-    it('should extract extension config from fixed entry', () => {
-      const fixedEntry: FixedExtensionEntry = {
-        type: 'stdio',
-        name: 'test-extension',
-        cmd: 'python',
-        args: ['script.py'],
-        enabled: true,
-        timeout: 300,
-      };
-
-      const config = extractExtensionConfig(fixedEntry);
-
-      expect(config).toEqual({
-        type: 'stdio',
-        name: 'test-extension',
-        cmd: 'python',
-        args: ['script.py'],
-        enabled: true,
-        timeout: 300,
+      it('handles a quoted Windows path containing spaces', () => {
+        expect(splitCmdAndArgs('"C:\\Program Files\\app\\ext.js"')).toEqual({
+          cmd: 'C:\\Program Files\\app\\ext.js',
+          args: [],
+        });
       });
-    });
-  });
 
-  describe('replaceWithShims', () => {
-    beforeEach(() => {
-      mockElectron.getBinaryPath.mockImplementation((binary: string) => {
-        const paths: Record<string, string> = {
-          goosed: '/path/to/goosed',
-          jbang: '/path/to/jbang',
-          npx: '/path/to/npx',
-          uvx: '/path/to/uvx',
-        };
-        return Promise.resolve(paths[binary] || binary);
+      it('preserves a quoted UNC path', () => {
+        expect(splitCmdAndArgs(String.raw`node "\\server\share with space\extension.js"`)).toEqual({
+          cmd: 'node',
+          args: [String.raw`\\server\share with space\extension.js`],
+        });
       });
-    });
 
-    it('should replace known commands with shim paths', async () => {
-      expect(await replaceWithShims('goosed')).toBe('/path/to/goosed');
-      expect(await replaceWithShims('jbang')).toBe('/path/to/jbang');
-      expect(await replaceWithShims('npx')).toBe('/path/to/npx');
-      expect(await replaceWithShims('uvx')).toBe('/path/to/uvx');
-    });
+      it('preserves a quoted path ending in a backslash', () => {
+        expect(splitCmdAndArgs(String.raw`node "C:\dir with space\\"`)).toEqual({
+          cmd: 'node',
+          args: ['C:\\dir with space\\'],
+        });
+      });
 
-    it('should leave unknown commands unchanged', async () => {
-      expect(await replaceWithShims('python')).toBe('python');
-      expect(await replaceWithShims('node')).toBe('node');
-    });
-  });
-
-  describe('removeShims', () => {
-    it('should remove shim paths and return command name', () => {
-      expect(removeShims('/path/to/goosed')).toBe('goosed');
-      expect(removeShims('/usr/local/bin/jbang')).toBe('jbang');
-      expect(removeShims('/Applications/Docker.app/Contents/Resources/bin/docker')).toBe('docker');
-      expect(removeShims('/path/to/npx.cmd')).toBe('npx.cmd');
-    });
-
-    it('should handle paths with trailing slashes', () => {
-      // The removeShims function only works if the path ends with the shim pattern
-      // Trailing slashes prevent the pattern from matching
-      expect(removeShims('/path/to/goosed/')).toBe('/path/to/goosed/');
-      expect(removeShims('/path/to/uvx//')).toBe('/path/to/uvx//');
-    });
-
-    it('should leave non-shim commands unchanged', () => {
-      expect(removeShims('python')).toBe('python');
-      expect(removeShims('node')).toBe('node');
-      expect(removeShims('/usr/bin/python3')).toBe('/usr/bin/python3');
+      it('roundtrips quoted Windows paths and metacharacters', () => {
+        const cmd = 'C:\\Program Files\\nodejs\\npx.cmd';
+        const args = ["C:\\Users\\O'Connor\\extension.js", '-"c"', 'a&b', 'quoted "value"\\'];
+        expect(splitCmdAndArgs(combineCmdAndArgs(cmd, args))).toEqual({ cmd, args });
+      });
     });
   });
 

@@ -9,27 +9,30 @@ interface EnvVar {
 
 interface CLIExtensionInstructionsProps {
   name: string;
-  type?: 'stdio' | 'sse' | 'http';
+  description: string;
+  type?: 'stdio' | 'http';
   command?: string; // Only for stdio
-  url?: string; // For both sse and http
+  url?: string; // For http
   timeout?: number;
   envVars?: EnvVar[]; // For stdio: environment variables, for http: headers
   infoNote?: string;
+  commandNote?: React.ReactNode; // Note to display for command/URL step
 }
 
 export default function CLIExtensionInstructions({
   name,
+  description,
   type = 'stdio',
   command,
   url,
   timeout = 300,
   envVars = [],
   infoNote,
+  commandNote,
 }: CLIExtensionInstructionsProps) {
   const hasEnvVars = envVars.length > 0;
-  const isSSE = type === 'sse';
   const isHttp = type === 'http';
-  const isRemote = isSSE || isHttp;
+  const isRemote = isHttp;
 
   // Determine last-step prompt text
   const lastStepText = isHttp
@@ -53,27 +56,23 @@ export default function CLIExtensionInstructions({
         <li>
           Choose to add a{' '}
           <code>
-            {isSSE 
-              ? 'Remote Extension (SSE)' 
-              : isHttp 
-              ? 'Remote Extension (Streaming HTTP)' 
+            {isHttp
+              ? 'Remote Extension (Streamable HTTP)'
               : 'Command-line Extension'
             }
           </code>.
         </li>
       </ol>
-      <CodeBlock language="sh">{`┌   goose-configure 
+      <CodeBlock language="sh">{`┌   goose-configure
 │
 ◇  What would you like to configure?
-│  Add Extension 
+│  Add Extension
 │
 ◆  What type of extension would you like to add?
 ${
-  isSSE
-    ? '│  ○ Built-in Extension\n│  ○ Command-line Extension\n// highlight-start\n│  ● Remote Extension (SSE) (Connect to a remote extension via Server-Sent Events)\n// highlight-end\n│  ○ Remote Extension (Streaming HTTP)'
-    : isHttp
-    ? '│  ○ Built-in Extension\n│  ○ Command-line Extension\n│  ○ Remote Extension (SSE)\n// highlight-start\n│  ● Remote Extension (Streaming HTTP) (Connect to a remote extension via MCP Streaming HTTP)\n// highlight-end'
-    : '│  ○ Built-in Extension\n// highlight-start\n│  ● Command-line Extension (Run a local command or script)\n// highlight-end\n│  ○ Remote Extension (SSE)\n│  ○ Remote Extension (Streaming HTTP)'
+  isHttp
+    ? '│  ○ Built-in Extension\n│  ○ Command-line Extension\n// highlight-start\n│  ● Remote Extension (Streamable HTTP) (Connect to a remote extension via MCP Streamable HTTP)\n// highlight-end'
+    : '│  ○ Built-in Extension\n// highlight-start\n│  ● Command-line Extension (Run a local command or script)\n// highlight-end\n│  ○ Remote Extension (Streamable HTTP)'
 }
 └`}</CodeBlock>
 
@@ -86,7 +85,7 @@ ${
 │  Add Extension
 │
 ◇  What type of extension would you like to add?
-│  ${isSSE ? 'Remote Extension (SSE)' : isHttp ? 'Remote Extension (Streaming HTTP)' : 'Command-line Extension'}
+│  ${isHttp ? 'Remote Extension (Streamable HTTP)' : 'Command-line Extension'}
 │
 // highlight-start
 ◆  What would you like to call this extension?
@@ -97,21 +96,29 @@ ${
       {isRemote ? (
         <>
           <ol start={4}>
-            <li>Enter the {isSSE ? 'SSE endpoint URI' : 'Streaming HTTP endpoint URI'}.</li>
+            <li>Enter the Streamable HTTP endpoint URI.</li>
           </ol>
+          {commandNote && (
+            <>
+              <Admonition type="info">
+                {commandNote}
+              </Admonition>
+              <br />
+            </>
+          )}
           <CodeBlock language="sh">{`┌   goose-configure 
 │
 ◇  What would you like to configure?
 │  Add Extension 
 │
 ◇  What type of extension would you like to add?
-│  ${isSSE ? 'Remote Extension (SSE)' : 'Remote Extension (Streaming HTTP)'}
+│  Remote Extension (Streamable HTTP)
 │
 ◇  What would you like to call this extension?
 │  ${name}
 │
 // highlight-start
-◆  What is the ${isSSE ? 'SSE endpoint URI' : 'Streaming HTTP endpoint URI'}?
+◆  What is the Streamable HTTP endpoint URI?
 │  ${url}
 // highlight-end
 └`}</CodeBlock>
@@ -121,6 +128,14 @@ ${
           <ol start={4}>
             <li>Enter the command to run when this extension is used.</li>
           </ol>
+          {commandNote && (
+            <>
+              <Admonition type="info">
+                {commandNote}
+              </Admonition>
+              <br />
+            </>
+          )}
           <CodeBlock language="sh">{`┌   goose-configure 
 │
 ◇  What would you like to configure?
@@ -142,7 +157,7 @@ ${
 
       <ol start={5}>
         <li>
-          Enter the number of seconds Goose should wait for actions to complete before timing out. Default is{' '}
+          Enter the number of seconds goose should wait for actions to complete before timing out. Default is{' '}
           <code>300</code> seconds.
         </li>
       </ol>
@@ -152,14 +167,14 @@ ${
 │  Add Extension
 │
 ◇  What type of extension would you like to add?
-│  ${isSSE ? 'Remote Extension (SSE)' : isHttp ? 'Remote Extension (Streaming HTTP)' : 'Command-line Extension'}
+│  ${isHttp ? 'Remote Extension (Streamable HTTP)' : 'Command-line Extension'}
 │
 ◇  What would you like to call this extension?
 │  ${name}
 │
 ${
   isRemote
-    ? `◇  What is the ${isSSE ? 'SSE endpoint URI' : 'Streaming HTTP endpoint URI'}?\n│  ${url}\n│`
+    ? `◇  What is the Streamable HTTP endpoint URI?\n│  ${url}\n│`
     : `◇  What command should be run?\n│  ${command}\n│`
 }
 // highlight-start
@@ -169,7 +184,7 @@ ${
 └`}</CodeBlock>
 
       <ol start={6}>
-        <li>Choose to add a description. If you select <code>No</code>, Goose will skip it.</li>
+        <li>Enter a description for this extension.</li>
       </ol>
       <CodeBlock language="sh">{`┌   goose-configure 
 │
@@ -177,22 +192,22 @@ ${
 │  Add Extension
 │
 ◇  What type of extension would you like to add?
-│  ${isSSE ? 'Remote Extension (SSE)' : isHttp ? 'Remote Extension (Streaming HTTP)' : 'Command-line Extension'}
+│  ${isHttp ? 'Remote Extension (Streamable HTTP)' : 'Command-line Extension'}
 │
 ◇  What would you like to call this extension?
 │  ${name}
 │
 ${
   isRemote
-    ? `◇  What is the ${isSSE ? 'SSE endpoint URI' : 'Streaming HTTP endpoint URI'}?\n│  ${url}\n│`
+    ? `◇  What is the Streamable HTTP endpoint URI?\n│  ${url}\n│`
     : `◇  What command should be run?\n│  ${command}\n│`
 }
 ◇  Please set the timeout for this tool (in secs):
 │  ${timeout}
 │
 // highlight-start
-◆  Would you like to add a description?
-│  No
+◆  Enter a description for this extension:
+│  ${description}
 // highlight-end
 └`}</CodeBlock>
 
@@ -200,8 +215,8 @@ ${
         <li>
           {hasEnvVars
             ? isHttp
-              ? <>Add custom header{envVars.length > 1 ? 's' : ''} for {name}.</>
-              : <>Add environment variable{envVars.length > 1 ? 's' : ''} for {name}.</>
+              ? <>Add {envVars.length > 1 ? 'custom headers' : 'a custom header'} for this extension.</>
+              : <>Add {envVars.length > 1 ? 'environment variables' : 'an environment variable'} for this extension.</>
             : isHttp
             ? <>Choose <code>No</code> when asked to add custom headers.</>
             : <>Choose <code>No</code> when asked to add environment variables.</>
@@ -216,21 +231,21 @@ ${
 │  Add Extension 
 │
 ◇  What type of extension would you like to add?
-│  ${isSSE ? 'Remote Extension (SSE)' : isHttp ? 'Remote Extension (Streaming HTTP)' : 'Command-line Extension'}
+│  ${isHttp ? 'Remote Extension (Streamable HTTP)' : 'Command-line Extension'}
 │
 ◇  What would you like to call this extension?
 │  ${name}
 │
 ${
   isRemote
-    ? `◇  What is the ${isSSE ? 'SSE endpoint URI' : 'Streaming HTTP endpoint URI'}?\n│  ${url}\n│`
+    ? `◇  What is the Streamable HTTP endpoint URI?\n│  ${url}\n│`
     : `◇  What command should be run?\n│  ${command}\n│`
 }
 ◇  Please set the timeout for this tool (in secs):
 │  ${timeout}
 │
-◇  Would you like to add a description?
-│  No
+◇  Enter a description for this extension:
+│  ${description}
 │
 // highlight-start
 ◆  ${lastStepText}
@@ -257,21 +272,21 @@ ${
 │  Add Extension
 │
 ◇  What type of extension would you like to add?
-│  ${isSSE ? 'Remote Extension (SSE)' : isHttp ? 'Remote Extension (Streaming HTTP)' : 'Command-line Extension'}
+│  ${isHttp ? 'Remote Extension (Streamable HTTP)' : 'Command-line Extension'}
 │
 ◇  What would you like to call this extension?
 │  ${name}
 │
 ${
   isRemote
-    ? `◇  What is the ${isSSE ? 'SSE endpoint URI' : 'Streaming HTTP endpoint URI'}?\n│  ${url}\n│`
+    ? `◇  What is the Streamable HTTP endpoint URI?\n│  ${url}\n│`
     : `◇  What command should be run?\n│  ${command}\n│`
 }
 ◇  Please set the timeout for this tool (in secs):
 │  ${timeout}
 │
-◇  Would you like to add a description?
-│  No
+◇  Enter a description for this extension:
+│  ${description}
 │
 // highlight-start
 ◆  ${lastStepText}

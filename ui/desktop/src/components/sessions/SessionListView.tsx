@@ -1,79 +1,194 @@
+import { AppEvents } from '../../constants/events';
 import React, { useEffect, useState, useRef, useCallback, useMemo, startTransition } from 'react';
+import { defineMessages, useIntl } from '../../i18n';
 import {
   MessageSquareText,
-  Target,
   AlertCircle,
   Calendar,
   Folder,
   Edit2,
   Trash2,
+  Download,
+  Upload,
+  ExternalLink,
+  Copy,
+  ChevronDown,
+  ChevronRight,
+  Clock,
 } from 'lucide-react';
-import { fetchSessions, updateSessionMetadata, deleteSession, type Session } from '../../sessions';
 import { Card } from '../ui/card';
 import { Button } from '../ui/button';
+import { Switch } from '../ui/switch';
 import { ScrollArea } from '../ui/scroll-area';
-import { View, ViewOptions } from '../../utils/navigationUtils';
 import { formatMessageTimestamp } from '../../utils/timeUtils';
 import { SearchView } from '../conversation/SearchView';
-import { SearchHighlighter } from '../../utils/searchHighlighter';
 import { MainPanelLayout } from '../Layout/MainPanelLayout';
-import { groupSessionsByDate, type DateGroup } from '../../utils/dateUtils';
+import { groupSessionsByDate, sessionActivityAt, type DateGroup } from '../../utils/dateUtils';
+import { errorMessage } from '../../utils/conversionUtils';
 import { Skeleton } from '../ui/skeleton';
 import { toast } from 'react-toastify';
 import { ConfirmationModal } from '../ui/ConfirmationModal';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '../ui/dropdown-menu';
+import {
+  acpDeleteSession,
+  acpExportSession,
+  acpForkSession,
+  acpImportSession,
+  acpListSessions,
+  acpRenameSession,
+  type SessionListItem,
+} from '../../acp/sessions';
+import type { SessionExportFormat } from '@aaif/goose-acp-client';
+import { acpChatSessionActions } from '../../acp/chatSessionStore';
+import { cancelAcpPermissionRequestsForSession } from '../../acp/permissionRequests';
+import { cancelAcpElicitationRequestsForSession } from '../../acp/elicitationRequests';
+import { getSearchShortcutText } from '../../utils/keyboardShortcuts';
+
+const i18n = defineMessages({
+  editSessionTitle: { id: 'sessions.edit.title', defaultMessage: 'Edit Session Description' },
+  editSessionPlaceholder: {
+    id: 'sessions.edit.placeholder',
+    defaultMessage: 'Enter session description',
+  },
+  cancel: { id: 'sessions.cancel', defaultMessage: 'Cancel' },
+  save: { id: 'sessions.save', defaultMessage: 'Save' },
+  saving: { id: 'sessions.saving', defaultMessage: 'Saving...' },
+  sessionUpdated: {
+    id: 'sessions.toast.updated',
+    defaultMessage: 'Session description updated successfully',
+  },
+  sessionUpdateFailed: {
+    id: 'sessions.toast.updateFailed',
+    defaultMessage: 'Failed to update session description: {error}',
+  },
+  chatHistory: { id: 'sessions.chatHistory', defaultMessage: 'Chat history' },
+  importSession: { id: 'sessions.import', defaultMessage: 'Import Session' },
+  chatHistoryDesc: {
+    id: 'sessions.chatHistoryDesc',
+    defaultMessage: 'View and search your past conversations with Goose. {shortcut} to search.',
+  },
+  searchPlaceholder: { id: 'sessions.searchPlaceholder', defaultMessage: 'Search history...' },
+  errorLoading: { id: 'sessions.error.loading', defaultMessage: 'Error Loading Sessions' },
+  tryAgain: { id: 'sessions.error.tryAgain', defaultMessage: 'Try Again' },
+  noSessions: { id: 'sessions.empty.title', defaultMessage: 'No chat sessions found' },
+  noSessionsDesc: {
+    id: 'sessions.empty.description',
+    defaultMessage: 'Your chat history will appear here',
+  },
+  noMatching: { id: 'sessions.search.noResults', defaultMessage: 'No matching sessions found' },
+  noMatchingDesc: {
+    id: 'sessions.search.noResultsDesc',
+    defaultMessage: 'Try adjusting your search terms',
+  },
+  loadingMore: { id: 'sessions.loadingMore', defaultMessage: 'Loading more sessions...' },
+  deleteTitle: { id: 'sessions.delete.title', defaultMessage: 'Delete Session' },
+  deleteMessage: {
+    id: 'sessions.delete.message',
+    defaultMessage:
+      'Are you sure you want to delete the session "{name}"? This action cannot be undone.',
+  },
+  duplicateSuccess: {
+    id: 'sessions.toast.duplicated',
+    defaultMessage: 'Session "{name}" duplicated successfully',
+  },
+  duplicateFailed: {
+    id: 'sessions.toast.duplicateFailed',
+    defaultMessage: 'Failed to duplicate session: {error}',
+  },
+  deleteSuccess: { id: 'sessions.toast.deleted', defaultMessage: 'Session deleted successfully' },
+  deleteFailed: {
+    id: 'sessions.toast.deleteFailed',
+    defaultMessage: 'Failed to delete session "{name}": {error}',
+  },
+  importSuccess: { id: 'sessions.toast.imported', defaultMessage: 'Session imported successfully' },
+  importFailed: {
+    id: 'sessions.toast.importFailed',
+    defaultMessage: 'Failed to import session: {error}',
+  },
+  exportSuccess: { id: 'sessions.toast.exported', defaultMessage: 'Session exported successfully' },
+  exportFailed: {
+    id: 'sessions.toast.exportFailed',
+    defaultMessage: 'Failed to export session: {error}',
+  },
+  copied: { id: 'sessions.toast.copied', defaultMessage: 'Copied to clipboard' },
+  openInNewWindow: { id: 'sessions.action.openNewWindow', defaultMessage: 'Open in new window' },
+  editSessionName: { id: 'sessions.action.editName', defaultMessage: 'Edit session name' },
+  duplicateSession: { id: 'sessions.action.duplicate', defaultMessage: 'Duplicate session' },
+  deleteSession: { id: 'sessions.action.delete', defaultMessage: 'Delete session' },
+  exportSession: { id: 'sessions.action.export', defaultMessage: 'Export session' },
+  exportAsJson: { id: 'sessions.action.exportJson', defaultMessage: 'JSON' },
+  exportAsMarkdown: { id: 'sessions.action.exportMarkdown', defaultMessage: 'Markdown' },
+  close: { id: 'sessions.close', defaultMessage: 'Close' },
+  scheduledJobs: {
+    id: 'sessions.scheduledJobs',
+    defaultMessage: 'Scheduled Jobs',
+  },
+  scheduledJobsCount: {
+    id: 'sessions.scheduledJobsCount',
+    defaultMessage: '{count} {count, plural, one {job} other {jobs}}',
+  },
+  includeAcpSessions: {
+    id: 'sessions.includeAcp',
+    defaultMessage: 'Include ACP sessions',
+  },
+  acpBadge: { id: 'sessions.acpBadge', defaultMessage: 'ACP' },
+});
+
+const INCLUDE_ACP_SESSIONS_KEY = 'sessions_include_acp';
 
 interface EditSessionModalProps {
-  session: Session | null;
+  session: SessionListItem | null;
   isOpen: boolean;
   onClose: () => void;
   onSave: (sessionId: string, newDescription: string) => Promise<void>;
-  disabled?: boolean;
 }
 
 const EditSessionModal = React.memo<EditSessionModalProps>(
-  ({ session, isOpen, onClose, onSave, disabled = false }) => {
+  ({ session, isOpen, onClose, onSave }) => {
+    const intl = useIntl();
     const [description, setDescription] = useState('');
     const [isUpdating, setIsUpdating] = useState(false);
 
     useEffect(() => {
       if (session && isOpen) {
-        setDescription(session.metadata.description || session.id);
+        setDescription(session.name);
       } else if (!isOpen) {
-        // Reset state when modal closes
         setDescription('');
         setIsUpdating(false);
       }
     }, [session, isOpen]);
 
     const handleSave = useCallback(async () => {
-      if (!session || disabled) return;
+      if (!session) return;
 
       const trimmedDescription = description.trim();
-      if (trimmedDescription === session.metadata.description) {
+      if (trimmedDescription === session.name) {
         onClose();
         return;
       }
 
       setIsUpdating(true);
       try {
-        await updateSessionMetadata(session.id, trimmedDescription);
+        await acpRenameSession(session.id, trimmedDescription);
         await onSave(session.id, trimmedDescription);
-
-        // Close modal, then show success toast on a timeout to let the UI update complete.
         onClose();
         setTimeout(() => {
-          toast.success('Session description updated successfully');
+          toast.success(intl.formatMessage(i18n.sessionUpdated));
         }, 300);
       } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
-        console.error('Failed to update session description:', errorMessage);
-        toast.error(`Failed to update session description: ${errorMessage}`);
-        // Reset to original description on error
-        setDescription(session.metadata.description || session.id);
+        const errMsg = errorMessage(error, 'Unknown error occurred');
+        console.error('Failed to update session description:', errMsg);
+        toast.error(intl.formatMessage(i18n.sessionUpdateFailed, { error: errMsg }));
+        setDescription(session.name);
       } finally {
         setIsUpdating(false);
       }
-    }, [session, description, onSave, onClose, disabled]);
+    }, [session, description, onSave, onClose, intl]);
 
     const handleCancel = useCallback(() => {
       if (!isUpdating) {
@@ -100,8 +215,10 @@ const EditSessionModal = React.memo<EditSessionModalProps>(
 
     return (
       <div className="fixed inset-0 z-[300] flex items-center justify-center bg-black/50">
-        <div className="bg-background-default border border-border-subtle rounded-lg p-6 w-[500px] max-w-[90vw]">
-          <h3 className="text-lg font-medium text-text-standard mb-4">Edit Session Description</h3>
+        <div className="bg-background-primary border border-border-primary rounded-lg p-6 w-[500px] max-w-[90vw]">
+          <h3 className="text-lg font-medium text-text-primary mb-4">
+            {intl.formatMessage(i18n.editSessionTitle)}
+          </h3>
 
           <div className="space-y-4">
             <div>
@@ -110,26 +227,26 @@ const EditSessionModal = React.memo<EditSessionModalProps>(
                 type="text"
                 value={description}
                 onChange={handleInputChange}
-                className="w-full p-3 border border-border-subtle rounded-lg bg-background-default text-text-standard focus:outline-none focus:ring-2 focus:ring-blue-500"
-                placeholder="Enter session description"
+                className="w-full p-3 border border-border-primary rounded-lg bg-background-primary text-text-primary focus:outline-none focus:ring-2 focus:ring-blue-500"
+                placeholder={intl.formatMessage(i18n.editSessionPlaceholder)}
                 autoFocus
                 maxLength={200}
                 onKeyDown={handleKeyDown}
-                disabled={isUpdating || disabled}
+                disabled={isUpdating}
               />
             </div>
           </div>
 
           <div className="flex justify-end space-x-3 mt-6">
-            <Button onClick={handleCancel} variant="ghost" disabled={isUpdating || disabled}>
-              Cancel
+            <Button onClick={handleCancel} variant="ghost" disabled={isUpdating}>
+              {intl.formatMessage(i18n.cancel)}
             </Button>
             <Button
               onClick={handleSave}
-              disabled={!description.trim() || isUpdating || disabled}
+              disabled={!description.trim() || isUpdating}
               variant="default"
             >
-              {isUpdating ? 'Saving...' : 'Save'}
+              {isUpdating ? intl.formatMessage(i18n.saving) : intl.formatMessage(i18n.save)}
             </Button>
           </div>
         </div>
@@ -157,535 +274,837 @@ function useDebounce<T>(value: T, delay: number): T {
   return debouncedValue;
 }
 
-interface SearchContainerElement extends HTMLDivElement {
-  _searchHighlighter: SearchHighlighter | null;
-}
-
 interface SessionListViewProps {
-  setView: (view: View, viewOptions?: ViewOptions) => void;
   onSelectSession: (sessionId: string) => void;
-  selectedSessionId?: string | null;
 }
 
-const SessionListView: React.FC<SessionListViewProps> = React.memo(
-  ({ onSelectSession, selectedSessionId }) => {
-    const [sessions, setSessions] = useState<Session[]>([]);
-    const [filteredSessions, setFilteredSessions] = useState<Session[]>([]);
-    const [dateGroups, setDateGroups] = useState<DateGroup[]>([]);
-    const [isLoading, setIsLoading] = useState(true);
-    const [showSkeleton, setShowSkeleton] = useState(true);
-    const [showContent, setShowContent] = useState(false);
-    const [isInitialLoad, setIsInitialLoad] = useState(true);
-    const [error, setError] = useState<string | null>(null);
-    const [searchResults, setSearchResults] = useState<{
-      count: number;
-      currentIndex: number;
-    } | null>(null);
+const SessionListView: React.FC<SessionListViewProps> = React.memo(({ onSelectSession }) => {
+  const intl = useIntl();
+  const [sessions, setSessions] = useState<SessionListItem[]>([]);
+  const [isPrefetchingSessions, setIsPrefetchingSessions] = useState(false);
+  const [dateGroups, setDateGroups] = useState<DateGroup[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [showSkeleton, setShowSkeleton] = useState(true);
+  const [showContent, setShowContent] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-    // Edit modal state
-    const [showEditModal, setShowEditModal] = useState(false);
-    const [editingSession, setEditingSession] = useState<Session | null>(null);
+  const [visibleGroupsCount, setVisibleGroupsCount] = useState(15);
+  const [isScheduledExpanded, setIsScheduledExpanded] = useState(false);
 
-    // Delete confirmation modal state
-    const [showDeleteConfirmation, setShowDeleteConfirmation] = useState(false);
-    const [sessionToDelete, setSessionToDelete] = useState<Session | null>(null);
+  // Edit modal state
+  const [showEditModal, setShowEditModal] = useState(false);
+  const [editingSession, setEditingSession] = useState<SessionListItem | null>(null);
 
-    // Search state for debouncing
-    const [searchTerm, setSearchTerm] = useState('');
-    const [caseSensitive, setCaseSensitive] = useState(false);
-    const debouncedSearchTerm = useDebounce(searchTerm, 300); // 300ms debounce
+  // Delete confirmation modal state
+  const [showDeleteConfirmation, setShowDeleteConfirmation] = useState(false);
+  const [sessionToDelete, setSessionToDelete] = useState<SessionListItem | null>(null);
 
-    const containerRef = useRef<HTMLDivElement>(null);
+  const [includeAcpSessions, setIncludeAcpSessions] = useState(
+    () => localStorage.getItem(INCLUDE_ACP_SESSIONS_KEY) === 'true'
+  );
+  const includeAcpSessionsRef = useRef(includeAcpSessions);
+  includeAcpSessionsRef.current = includeAcpSessions;
 
-    // Track session to element ref
-    const sessionRefs = useRef<Record<string, HTMLElement>>({});
-    const setSessionRefs = (itemId: string, element: HTMLDivElement | null) => {
-      if (element) {
-        sessionRefs.current[itemId] = element;
-      } else {
-        delete sessionRefs.current[itemId];
-      }
-    };
+  // Search state for debouncing
+  const [searchTerm, setSearchTerm] = useState('');
+  const debouncedSearchTerm = useDebounce(searchTerm, 300); // 300ms debounce
+  const debouncedSearchTermRef = useRef(debouncedSearchTerm);
+  debouncedSearchTermRef.current = debouncedSearchTerm;
 
-    const loadSessions = useCallback(async () => {
-      setIsLoading(true);
-      setShowSkeleton(true);
-      setShowContent(false);
-      setError(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const loadGenerationRef = useRef(0);
+  const hasLoadedRef = useRef(false);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const memoizedAllDateGroups = useMemo(() => {
+    if (sessions.length > 0) {
+      return groupSessionsByDate(sessions);
+    }
+    return [];
+  }, [sessions]);
+
+  const activeDateGroups = useMemo(() => {
+    return debouncedSearchTerm.length > 0 ? memoizedAllDateGroups : dateGroups;
+  }, [debouncedSearchTerm, memoizedAllDateGroups, dateGroups]);
+
+  const visibleDateGroups = useMemo(() => {
+    return activeDateGroups.slice(0, visibleGroupsCount);
+  }, [activeDateGroups, visibleGroupsCount]);
+
+  const previousSearchTermRef = useRef('');
+  useEffect(() => {
+    const wasSearching = previousSearchTermRef.current.length > 0;
+    const isSearching = debouncedSearchTerm.length > 0;
+    previousSearchTermRef.current = debouncedSearchTerm;
+
+    if (isSearching) {
+      setVisibleGroupsCount(memoizedAllDateGroups.length);
+    } else if (wasSearching) {
+      setVisibleGroupsCount(15);
+    }
+  }, [debouncedSearchTerm, memoizedAllDateGroups.length]);
+
+  const loadRemainingSessionPages = useCallback(
+    async (initialCursor: string, loadId: number, keyword: string, includeAcp: boolean) => {
+      let cursor: string | null = initialCursor;
+      setIsPrefetchingSessions(true);
+
       try {
-        const sessions = await fetchSessions();
-        // Use startTransition to make state updates non-blocking
-        startTransition(() => {
-          setSessions(sessions);
-          setFilteredSessions(sessions);
-        });
+        while (cursor && loadGenerationRef.current === loadId) {
+          const resp = await acpListSessions(cursor, { keyword, includeAcp });
+          if (loadGenerationRef.current !== loadId) return;
+
+          cursor = resp.nextCursor;
+          startTransition(() => {
+            setSessions((prev) => {
+              const seen = new Set(prev.map((s) => s.id));
+              return [...prev, ...resp.sessions.filter((s) => !seen.has(s.id))];
+            });
+          });
+        }
       } catch (err) {
+        console.error('Failed to load remaining sessions:', err);
+      } finally {
+        if (loadGenerationRef.current === loadId) {
+          setIsPrefetchingSessions(false);
+        }
+      }
+    },
+    []
+  );
+
+  const loadSessions = useCallback(
+    async (
+      keyword: string = debouncedSearchTermRef.current,
+      includeAcp: boolean = includeAcpSessionsRef.current
+    ) => {
+      const loadId = loadGenerationRef.current + 1;
+      loadGenerationRef.current = loadId;
+      // Only show the skeleton on the first load; subsequent loads (e.g. typing a
+      // search keyword) update the list in place without flashing the skeleton.
+      const isFirstLoad = !hasLoadedRef.current;
+      setIsPrefetchingSessions(false);
+      setError(null);
+      if (isFirstLoad) {
+        setIsLoading(true);
+        setShowSkeleton(true);
+        setShowContent(false);
+      }
+      try {
+        const resp = await acpListSessions(undefined, { keyword, includeAcp });
+        if (loadGenerationRef.current !== loadId) return;
+        hasLoadedRef.current = true;
+
+        startTransition(() => {
+          setSessions(resp.sessions);
+        });
+
+        if (resp.nextCursor) {
+          void loadRemainingSessionPages(resp.nextCursor, loadId, keyword, includeAcp);
+        }
+      } catch (err) {
+        if (loadGenerationRef.current !== loadId) return;
+
         console.error('Failed to load sessions:', err);
         setError('Failed to load sessions. Please try again later.');
         setSessions([]);
-        setFilteredSessions([]);
       } finally {
-        setIsLoading(false);
-      }
-    }, []);
-
-    useEffect(() => {
-      loadSessions();
-    }, [loadSessions]);
-
-    // Timing logic to prevent flicker between skeleton and content on initial load
-    useEffect(() => {
-      if (!isLoading && showSkeleton) {
-        setShowSkeleton(false);
-        // Use startTransition for non-blocking content show
-        startTransition(() => {
-          setTimeout(() => {
-            setShowContent(true);
-            if (isInitialLoad) {
-              setIsInitialLoad(false);
-            }
-          }, 10);
-        });
-      }
-      return () => void 0;
-    }, [isLoading, showSkeleton, isInitialLoad]);
-
-    // Memoize date groups calculation to prevent unnecessary recalculations
-    const memoizedDateGroups = useMemo(() => {
-      if (filteredSessions.length > 0) {
-        return groupSessionsByDate(filteredSessions);
-      }
-      return [];
-    }, [filteredSessions]);
-
-    // Update date groups when filtered sessions change
-    useEffect(() => {
-      startTransition(() => {
-        setDateGroups(memoizedDateGroups);
-      });
-    }, [memoizedDateGroups]);
-
-    // Scroll to the selected session when returning from session history view
-    useEffect(() => {
-      if (selectedSessionId) {
-        const element = sessionRefs.current[selectedSessionId];
-        if (element) {
-          element.scrollIntoView({
-            block: 'center',
-          });
+        if (loadGenerationRef.current === loadId && isFirstLoad) {
+          setIsLoading(false);
         }
       }
-    }, [selectedSessionId, sessions]);
+    },
+    [loadRemainingSessionPages]
+  );
 
-    // Debounced search effect - performs actual filtering
-    useEffect(() => {
-      if (!debouncedSearchTerm) {
-        startTransition(() => {
-          setFilteredSessions(sessions);
-          setSearchResults(null);
-        });
-        return;
+  const handleScroll = useCallback(
+    (target: HTMLDivElement) => {
+      const { scrollTop, scrollHeight, clientHeight } = target;
+      const threshold = 200;
+
+      if (scrollHeight - scrollTop - clientHeight >= threshold) return;
+
+      if (visibleGroupsCount < activeDateGroups.length) {
+        setVisibleGroupsCount((prev) => Math.min(prev + 5, activeDateGroups.length));
       }
+    },
+    [visibleGroupsCount, activeDateGroups.length]
+  );
 
-      // Use startTransition to make search non-blocking
-      startTransition(() => {
-        const searchTerm = caseSensitive ? debouncedSearchTerm : debouncedSearchTerm.toLowerCase();
-        const filtered = sessions.filter((session) => {
-          const description = session.metadata.description || session.id;
-          const path = session.path;
-          const workingDir = session.metadata.working_dir;
-
-          if (caseSensitive) {
-            return (
-              description.includes(searchTerm) ||
-              path.includes(searchTerm) ||
-              workingDir.includes(searchTerm)
-            );
-          } else {
-            return (
-              description.toLowerCase().includes(searchTerm) ||
-              path.toLowerCase().includes(searchTerm) ||
-              workingDir.toLowerCase().includes(searchTerm)
-            );
-          }
-        });
-
-        setFilteredSessions(filtered);
-        setSearchResults(filtered.length > 0 ? { count: filtered.length, currentIndex: 1 } : null);
-      });
-    }, [debouncedSearchTerm, caseSensitive, sessions]);
-
-    // Handle immediate search input (updates search term for debouncing)
-    const handleSearch = useCallback((term: string, caseSensitive: boolean) => {
-      setSearchTerm(term);
-      setCaseSensitive(caseSensitive);
-    }, []);
-
-    // Handle search result navigation
-    const handleSearchNavigation = (direction: 'next' | 'prev') => {
-      if (!searchResults || filteredSessions.length === 0) return;
-
-      let newIndex: number;
-      if (direction === 'next') {
-        newIndex = (searchResults.currentIndex % filteredSessions.length) + 1;
-      } else {
-        newIndex =
-          searchResults.currentIndex === 1
-            ? filteredSessions.length
-            : searchResults.currentIndex - 1;
-      }
-
-      setSearchResults({ ...searchResults, currentIndex: newIndex });
-
-      // Find the SearchView's container element
-      const searchContainer =
-        containerRef.current?.querySelector<SearchContainerElement>('.search-container');
-      if (searchContainer?._searchHighlighter) {
-        // Update the current match in the highlighter
-        searchContainer._searchHighlighter.setCurrentMatch(newIndex - 1, true);
-      }
+  useEffect(() => {
+    loadSessions(debouncedSearchTerm, includeAcpSessions);
+    return () => {
+      // Bump the generation so any in-flight load for the previous keyword is discarded.
+      loadGenerationRef.current += 1;
     };
+  }, [loadSessions, debouncedSearchTerm, includeAcpSessions]);
 
-    // Handle modal close
-    const handleModalClose = useCallback(() => {
-      setShowEditModal(false);
-      setEditingSession(null);
-    }, []);
+  // Timing logic to prevent flicker between skeleton and content on initial load
+  useEffect(() => {
+    if (!isLoading && showSkeleton) {
+      setShowSkeleton(false);
+      // Use startTransition for non-blocking content show
+      startTransition(() => {
+        setTimeout(() => {
+          setShowContent(true);
+        }, 10);
+      });
+    }
+    return () => void 0;
+  }, [isLoading, showSkeleton]);
 
-    const handleModalSave = useCallback(async (sessionId: string, newDescription: string) => {
-      // Update state immediately for optimistic UI
-      setSessions((prevSessions) =>
-        prevSessions.map((s) =>
-          s.id === sessionId
-            ? { ...s, metadata: { ...s.metadata, description: newDescription } }
-            : s
-        )
+  const { humanSessions, scheduledSessions } = useMemo(() => {
+    const human: SessionListItem[] = [];
+    const scheduled: SessionListItem[] = [];
+    for (const s of sessions) {
+      if (s.sessionType === 'scheduled') {
+        scheduled.push(s);
+      } else {
+        human.push(s);
+      }
+    }
+    return { humanSessions: human, scheduledSessions: scheduled };
+  }, [sessions]);
+
+  const memoizedDateGroups = useMemo(() => {
+    if (humanSessions.length > 0) {
+      return groupSessionsByDate(humanSessions);
+    }
+    return [];
+  }, [humanSessions]);
+
+  const memoizedScheduledDateGroups = useMemo(() => {
+    if (scheduledSessions.length > 0) {
+      return groupSessionsByDate(scheduledSessions);
+    }
+    return [];
+  }, [scheduledSessions]);
+
+  // Update date groups when filtered sessions change
+  useEffect(() => {
+    startTransition(() => {
+      setDateGroups(memoizedDateGroups);
+    });
+  }, [memoizedDateGroups]);
+
+  // Handle immediate search input (updates search term for debouncing).
+  const handleSearch = useCallback((term: string) => {
+    setSearchTerm(term);
+  }, []);
+
+  const handleIncludeAcpSessionsChange = useCallback((checked: boolean) => {
+    localStorage.setItem(INCLUDE_ACP_SESSIONS_KEY, String(checked));
+    setIncludeAcpSessions(checked);
+  }, []);
+
+  // Handle modal close
+  const handleModalClose = useCallback(() => {
+    setShowEditModal(false);
+    setEditingSession(null);
+  }, []);
+
+  const handleModalSave = useCallback(async (sessionId: string, newDescription: string) => {
+    // Update state immediately for optimistic UI
+    setSessions((prevSessions) =>
+      prevSessions.map((s) =>
+        s.id === sessionId ? { ...s, name: newDescription, user_set_name: true } : s
+      )
+    );
+    window.dispatchEvent(
+      new CustomEvent(AppEvents.SESSION_RENAMED, {
+        detail: { sessionId, newName: newDescription, userInitiated: true },
+      })
+    );
+  }, []);
+
+  const handleEditSession = useCallback((session: SessionListItem) => {
+    setEditingSession(session);
+    setShowEditModal(true);
+  }, []);
+
+  const handleDeleteSession = useCallback((session: SessionListItem) => {
+    setSessionToDelete(session);
+    setShowDeleteConfirmation(true);
+  }, []);
+
+  const handleDuplicateSession = useCallback(
+    async (session: SessionListItem) => {
+      try {
+        await acpForkSession(session.id);
+        toast.success(intl.formatMessage(i18n.duplicateSuccess, { name: session.name }));
+        window.dispatchEvent(new CustomEvent(AppEvents.SESSION_CREATED));
+        await loadSessions();
+      } catch (error) {
+        console.error('Error duplicating session:', error);
+        toast.error(
+          intl.formatMessage(i18n.duplicateFailed, { error: errorMessage(error, 'Unknown error') })
+        );
+      }
+    },
+    [loadSessions, intl]
+  );
+
+  const handleConfirmDelete = useCallback(async () => {
+    if (!sessionToDelete) return;
+
+    setShowDeleteConfirmation(false);
+    const sessionToDeleteId = sessionToDelete.id;
+    const sessionName = sessionToDelete.name;
+    setSessionToDelete(null);
+
+    try {
+      await acpDeleteSession(sessionToDeleteId);
+      toast.success(intl.formatMessage(i18n.deleteSuccess));
+      window.dispatchEvent(
+        new CustomEvent(AppEvents.SESSION_DELETED, { detail: { sessionId: sessionToDeleteId } })
       );
-    }, []);
+      cancelAcpPermissionRequestsForSession(sessionToDeleteId);
+      cancelAcpElicitationRequestsForSession(sessionToDeleteId);
+      acpChatSessionActions.deleteSnapshot(sessionToDeleteId);
+    } catch (error) {
+      console.error('Error deleting session:', error);
+      toast.error(
+        intl.formatMessage(i18n.deleteFailed, {
+          name: sessionName,
+          error: errorMessage(error, 'Unknown error'),
+        })
+      );
+    }
+    await loadSessions();
+  }, [sessionToDelete, loadSessions, intl]);
 
-    const handleEditSession = useCallback((session: Session) => {
-      setEditingSession(session);
-      setShowEditModal(true);
-    }, []);
+  const handleCancelDelete = useCallback(() => {
+    setShowDeleteConfirmation(false);
+    setSessionToDelete(null);
+  }, []);
 
-    const handleDeleteSession = useCallback((session: Session) => {
-      setSessionToDelete(session);
-      setShowDeleteConfirmation(true);
-    }, []);
+  const handleExportSession = useCallback(
+    async (session: SessionListItem, format: SessionExportFormat) => {
+      try {
+        const data = await acpExportSession(session.id, format);
+        const isMarkdown = format === 'markdown';
+        const blob = new Blob([data], {
+          type: isMarkdown ? 'text/markdown' : 'application/json',
+        });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${session.name}.${isMarkdown ? 'md' : 'json'}`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        toast.success(intl.formatMessage(i18n.exportSuccess));
+      } catch (error) {
+        toast.error(
+          intl.formatMessage(i18n.exportFailed, { error: errorMessage(error, 'Unknown error') })
+        );
+      }
+    },
+    [intl]
+  );
 
-    const handleConfirmDelete = useCallback(async () => {
-      if (!sessionToDelete) return;
+  const handleImportClick = useCallback(async () => {
+    const native = window.electron?.selectImportSessionFile;
+    if (typeof native === 'function') {
+      try {
+        const result = await native();
+        if (!result) return;
+        if (result.error) {
+          toast.error(intl.formatMessage(i18n.importFailed, { error: result.error }));
+          return;
+        }
+        await acpImportSession(result.contents);
+        toast.success(intl.formatMessage(i18n.importSuccess));
+        window.dispatchEvent(new CustomEvent(AppEvents.SESSION_CREATED));
+        await loadSessions();
+      } catch (error) {
+        toast.error(
+          intl.formatMessage(i18n.importFailed, { error: errorMessage(error, 'Unknown error') })
+        );
+      }
+      return;
+    }
+    // Fallback for non-Electron contexts (tests, web build).
+    fileInputRef.current?.click();
+  }, [intl, loadSessions]);
 
-      setShowDeleteConfirmation(false);
-      const sessionToDeleteId = sessionToDelete.id;
-      const sessionName = sessionToDelete.metadata.description || sessionToDelete.id;
-      setSessionToDelete(null);
+  const handleImportSession = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
 
       try {
-        await deleteSession(sessionToDeleteId);
-        toast.success('Session deleted successfully');
-        loadSessions();
+        const json = await file.text();
+        await acpImportSession(json);
+
+        toast.success(intl.formatMessage(i18n.importSuccess));
+        window.dispatchEvent(new CustomEvent(AppEvents.SESSION_CREATED));
+        await loadSessions();
       } catch (error) {
-        console.error('Error deleting session:', error);
-        const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-        toast.error(`Failed to delete session "${sessionName}": ${errorMessage}`);
+        toast.error(intl.formatMessage(i18n.importFailed, { error: String(error) }));
+      } finally {
+        if (fileInputRef.current) {
+          fileInputRef.current.value = '';
+        }
       }
-    }, [sessionToDelete, loadSessions]);
+    },
+    [loadSessions, intl]
+  );
 
-    const handleCancelDelete = useCallback(() => {
-      setShowDeleteConfirmation(false);
-      setSessionToDelete(null);
-    }, []);
+  const handleOpenInNewWindow = useCallback((session: SessionListItem, e: React.MouseEvent) => {
+    e.stopPropagation();
+    window.electron.createChatWindow({
+      dir: session.workingDir,
+      resumeSessionId: session.id,
+      viewType: 'pair',
+    });
+  }, []);
 
-    const SessionItem = React.memo(function SessionItem({
-      session,
-      onEditClick,
-      onDeleteClick,
-    }: {
-      session: Session;
-      onEditClick: (session: Session) => void;
-      onDeleteClick: (session: Session) => void;
-    }) {
-      const handleEditClick = useCallback(
-        (e: React.MouseEvent) => {
-          e.stopPropagation(); // Prevent card click
-          onEditClick(session);
-        },
-        [onEditClick, session]
-      );
+  const SessionItem = React.memo(function SessionItem({
+    session,
+    onEditClick,
+    onDuplicateClick,
+    onDeleteClick,
+    onExportClick,
+    onOpenInNewWindow,
+  }: {
+    session: SessionListItem;
+    onEditClick: (session: SessionListItem) => void;
+    onDuplicateClick: (session: SessionListItem) => void;
+    onDeleteClick: (session: SessionListItem) => void;
+    onExportClick: (session: SessionListItem, format: SessionExportFormat) => void;
+    onOpenInNewWindow: (session: SessionListItem, e: React.MouseEvent) => void;
+  }) {
+    const handleEditClick = useCallback(
+      (e: React.MouseEvent) => {
+        e.stopPropagation();
+        onEditClick(session);
+      },
+      [onEditClick, session]
+    );
 
-      const handleDeleteClick = useCallback(
-        (e: React.MouseEvent) => {
-          e.stopPropagation(); // Prevent card click
-          onDeleteClick(session);
-        },
-        [onDeleteClick, session]
-      );
+    const handleDuplicateClick = useCallback(
+      (e: React.MouseEvent) => {
+        e.stopPropagation();
+        onDuplicateClick(session);
+      },
+      [onDuplicateClick, session]
+    );
 
-      const handleCardClick = useCallback(() => {
-        onSelectSession(session.id);
-      }, [session.id]);
+    const handleDeleteClick = useCallback(
+      (e: React.MouseEvent) => {
+        e.stopPropagation();
+        onDeleteClick(session);
+      },
+      [onDeleteClick, session]
+    );
 
-      return (
-        <Card
-          onClick={handleCardClick}
-          className="session-item h-full py-3 px-4 hover:shadow-default cursor-pointer transition-all duration-150 flex flex-col justify-between relative group"
-          ref={(el) => setSessionRefs(session.id, el)}
-        >
-          <div className="absolute top-3 right-4 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-            <button
-              onClick={handleEditClick}
-              className="p-2 rounded hover:bg-gray-100 dark:hover:bg-gray-700 cursor-pointer"
-              title="Edit session name"
-            >
-              <Edit2 className="w-3 h-3 text-textSubtle hover:text-textStandard" />
-            </button>
-            <button
-              onClick={handleDeleteClick}
-              className="p-2 rounded hover:bg-red-50 dark:hover:bg-red-900/20 cursor-pointer transition-colors"
-              title="Delete session"
-            >
-              <Trash2 className="w-3 h-3 text-red-500 hover:text-red-600" />
-            </button>
-          </div>
+    const handleCardClick = useCallback(() => {
+      onSelectSession(session.id);
+    }, [session.id]);
 
-          <div className="flex-1">
-            <h3 className="text-base mb-1 pr-16 break-words">
-              {session.metadata.description || session.id}
-            </h3>
+    const handleExportSelect = useCallback(
+      (format: SessionExportFormat) => {
+        onExportClick(session, format);
+      },
+      [onExportClick, session]
+    );
 
-            <div className="flex items-center text-text-muted text-xs mb-1">
+    const handleOpenInNewWindowClick = useCallback(
+      (e: React.MouseEvent) => {
+        onOpenInNewWindow(session, e);
+      },
+      [onOpenInNewWindow, session]
+    );
+
+    const displayName = session.name;
+
+    return (
+      <Card
+        onClick={handleCardClick}
+        className="h-full py-3 px-4 hover:shadow-default cursor-pointer transition-all duration-150 flex flex-col justify-between relative group"
+      >
+        <div>
+          <h3 className="text-base break-words line-clamp-2 w-full mb-1">{displayName}</h3>
+          {session.sessionType === 'acp' && (
+            <span className="text-xs text-text-tertiary bg-background-secondary px-2 py-0.5 rounded-full">
+              {intl.formatMessage(i18n.acpBadge)}
+            </span>
+          )}
+          <div className="flex-1 mt-2">
+            <div className="flex items-center text-text-secondary text-xs">
               <Calendar className="w-3 h-3 mr-1 flex-shrink-0" />
-              <span>{formatMessageTimestamp(Date.parse(session.modified) / 1000)}</span>
+              <span>{formatMessageTimestamp(Date.parse(sessionActivityAt(session)) / 1000)}</span>
             </div>
-            <div className="flex items-center text-text-muted text-xs mb-1">
+            <div className="flex items-center text-text-secondary text-xs">
               <Folder className="w-3 h-3 mr-1 flex-shrink-0" />
-              <span className="truncate">{session.metadata.working_dir}</span>
+              <span className="truncate">{session.workingDir}</span>
             </div>
           </div>
+        </div>
+        <div className="flex items-center justify-between mt-1">
+          <div className="flex items-center space-x-3 text-xs text-text-secondary">
+            <div className="flex items-center">
+              <MessageSquareText className="w-3 h-3 mr-1" />
+              <span className="font-mono">{session.messageCount}</span>
+            </div>
+          </div>
+        </div>
+        <div className="flex justify-end gap-1 opacity-0 group-hover:opacity-100 has-data-[state=open]:opacity-100 transition-opacity">
+          <button
+            onClick={handleOpenInNewWindowClick}
+            className="p-2 rounded hover:bg-gray-100 dark:hover:bg-gray-700 cursor-pointer"
+            title={intl.formatMessage(i18n.openInNewWindow)}
+          >
+            <ExternalLink className="w-3 h-3 text-text-secondary hover:text-text-primary" />
+          </button>
+          <button
+            onClick={handleEditClick}
+            className="p-2 rounded hover:bg-gray-100 dark:hover:bg-gray-700 cursor-pointer"
+            title={intl.formatMessage(i18n.editSessionName)}
+          >
+            <Edit2 className="w-3 h-3 text-text-secondary hover:text-text-primary" />
+          </button>
+          <button
+            onClick={handleDuplicateClick}
+            className="p-2 rounded hover:bg-gray-100 dark:hover:bg-gray-700 cursor-pointer"
+            title={intl.formatMessage(i18n.duplicateSession)}
+          >
+            <Copy className="w-3 h-3 text-text-secondary hover:text-text-primary" />
+          </button>
+          <button
+            onClick={handleDeleteClick}
+            className="p-2 rounded hover:bg-red-50 dark:hover:bg-red-900/20 cursor-pointer transition-colors"
+            title={intl.formatMessage(i18n.deleteSession)}
+          >
+            <Trash2 className="w-3 h-3 text-red-500 hover:text-red-600" />
+          </button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                onClick={(e) => e.stopPropagation()}
+                className="p-2 rounded hover:bg-gray-100 dark:hover:bg-gray-700 cursor-pointer"
+                title={intl.formatMessage(i18n.exportSession)}
+              >
+                <Download className="w-3 h-3 text-text-secondary hover:text-text-primary" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-64" onClick={(e) => e.stopPropagation()}>
+              <DropdownMenuItem onSelect={() => handleExportSelect('json')}>
+                <div className="flex flex-col">
+                  <span>{intl.formatMessage(i18n.exportAsJson)}</span>
+                </div>
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => handleExportSelect('markdown')}>
+                <div className="flex flex-col">
+                  <span>{intl.formatMessage(i18n.exportAsMarkdown)}</span>
+                </div>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      </Card>
+    );
+  });
 
-          <div className="flex items-center justify-between mt-1 pt-2">
-            <div className="flex items-center space-x-3 text-xs text-text-muted">
-              <div className="flex items-center">
-                <MessageSquareText className="w-3 h-3 mr-1" />
-                <span className="font-mono">{session.metadata.message_count}</span>
-              </div>
-              {session.metadata.total_tokens !== null && (
-                <div className="flex items-center">
-                  <Target className="w-3 h-3 mr-1" />
-                  <span className="font-mono">
-                    {(session.metadata.total_tokens || 0).toLocaleString()}
+  const SessionSkeleton = React.memo(({ variant }: { variant: number }) => {
+    const titleWidths = ['w-3/4', 'w-2/3', 'w-4/5', 'w-1/2'];
+    const pathWidths = ['w-32', 'w-28', 'w-36', 'w-24'];
+    const tokenWidths = ['w-12', 'w-10', 'w-14', 'w-8'];
+
+    return (
+      <Card className="session-skeleton h-full py-3 px-4 flex flex-col justify-between">
+        <div className="flex-1">
+          <Skeleton className={`h-5 ${titleWidths[variant % titleWidths.length]} mb-2`} />
+          <div className="flex items-center mb-1">
+            <Skeleton className="h-3 w-3 mr-1 rounded-sm" />
+            <Skeleton className="h-4 w-20" />
+          </div>
+          <div className="flex items-center mb-1">
+            <Skeleton className="h-3 w-3 mr-1 rounded-sm" />
+            <Skeleton className={`h-4 ${pathWidths[variant % pathWidths.length]}`} />
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between mt-1 pt-2">
+          <div className="flex items-center space-x-3">
+            <div className="flex items-center">
+              <Skeleton className="h-3 w-3 mr-1 rounded-sm" />
+              <Skeleton className="h-4 w-8" />
+            </div>
+            <div className="flex items-center">
+              <Skeleton className="h-3 w-3 mr-1 rounded-sm" />
+              <Skeleton className={`h-4 ${tokenWidths[variant % tokenWidths.length]}`} />
+            </div>
+          </div>
+        </div>
+      </Card>
+    );
+  });
+
+  SessionSkeleton.displayName = 'SessionSkeleton';
+
+  const renderActualContent = () => {
+    if (error) {
+      return (
+        <div className="flex flex-col items-center justify-center h-full text-text-secondary">
+          <AlertCircle className="h-12 w-12 text-red-500 mb-4" />
+          <p className="text-lg mb-2">{intl.formatMessage(i18n.errorLoading)}</p>
+          <p className="text-sm text-center mb-4">{error}</p>
+          <Button onClick={() => loadSessions(debouncedSearchTerm)} variant="default">
+            {intl.formatMessage(i18n.tryAgain)}
+          </Button>
+        </div>
+      );
+    }
+
+    if (sessions.length === 0) {
+      // `sessions` holds the keyword-filtered set, so an empty result while searching
+      // means "no matches" rather than "no sessions at all".
+      if (debouncedSearchTerm) {
+        return (
+          <div className="flex flex-col items-center justify-center h-full text-text-secondary mt-4">
+            <MessageSquareText className="h-12 w-12 mb-4" />
+            <p className="text-lg mb-2">{intl.formatMessage(i18n.noMatching)}</p>
+            <p className="text-sm">{intl.formatMessage(i18n.noMatchingDesc)}</p>
+          </div>
+        );
+      }
+      return (
+        <div className="flex flex-col justify-center h-full text-text-secondary">
+          <MessageSquareText className="h-12 w-12 mb-4" />
+          <p className="text-lg mb-2">{intl.formatMessage(i18n.noSessions)}</p>
+          <p className="text-sm">{intl.formatMessage(i18n.noSessionsDesc)}</p>
+        </div>
+      );
+    }
+
+    return (
+      <div className="space-y-8">
+        {visibleDateGroups.map((group) => (
+          <div key={group.label} className="space-y-4">
+            <div className="sticky top-0 z-10 bg-background-primary/95 backdrop-blur-sm">
+              <h2 className="text-text-secondary">{group.label}</h2>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-4">
+              {group.sessions.map((session) => (
+                <SessionItem
+                  key={session.id}
+                  session={session}
+                  onEditClick={handleEditSession}
+                  onDuplicateClick={handleDuplicateSession}
+                  onDeleteClick={handleDeleteSession}
+                  onExportClick={handleExportSession}
+                  onOpenInNewWindow={handleOpenInNewWindow}
+                />
+              ))}
+            </div>
+          </div>
+        ))}
+
+        {!debouncedSearchTerm &&
+          visibleGroupsCount >= activeDateGroups.length &&
+          memoizedScheduledDateGroups.length > 0 && (
+            <div className="space-y-4">
+              <button
+                onClick={() => setIsScheduledExpanded((v) => !v)}
+                aria-expanded={isScheduledExpanded}
+                aria-controls="scheduled-job-sessions"
+                className="sticky top-0 z-10 w-full flex items-center justify-between bg-background-primary/95 backdrop-blur-sm py-2 px-1 rounded-lg hover:bg-background-secondary transition-colors cursor-pointer"
+              >
+                <div className="flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-text-secondary" />
+                  <h2 className="text-text-secondary font-medium">
+                    {intl.formatMessage(i18n.scheduledJobs)}
+                  </h2>
+                  <span className="text-xs text-text-tertiary bg-background-secondary px-2 py-0.5 rounded-full">
+                    {intl.formatMessage(i18n.scheduledJobsCount, {
+                      count: scheduledSessions.length,
+                    })}
                   </span>
+                </div>
+                {isScheduledExpanded ? (
+                  <ChevronDown className="w-4 h-4 text-text-secondary" />
+                ) : (
+                  <ChevronRight className="w-4 h-4 text-text-secondary" />
+                )}
+              </button>
+
+              {isScheduledExpanded && (
+                <div id="scheduled-job-sessions" className="space-y-8">
+                  {memoizedScheduledDateGroups.map((group) => (
+                    <div key={group.label} className="space-y-4">
+                      <div className="sticky top-0 z-10 bg-background-primary/95 backdrop-blur-sm">
+                        <h2 className="text-text-secondary">{group.label}</h2>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-4">
+                        {group.sessions.map((session) => (
+                          <SessionItem
+                            key={session.id}
+                            session={session}
+                            onEditClick={handleEditSession}
+                            onDuplicateClick={handleDuplicateSession}
+                            onDeleteClick={handleDeleteSession}
+                            onExportClick={handleExportSession}
+                            onOpenInNewWindow={handleOpenInNewWindow}
+                          />
+                        ))}
+                      </div>
+                    </div>
+                  ))}
                 </div>
               )}
             </div>
-          </div>
-        </Card>
-      );
-    });
+          )}
 
-    // Render skeleton loader for session items with variations
-    const SessionSkeleton = React.memo(({ variant = 0 }: { variant?: number }) => {
-      const titleWidths = ['w-3/4', 'w-2/3', 'w-4/5', 'w-1/2'];
-      const pathWidths = ['w-32', 'w-28', 'w-36', 'w-24'];
-      const tokenWidths = ['w-12', 'w-10', 'w-14', 'w-8'];
-
-      return (
-        <Card className="session-skeleton h-full py-3 px-4 flex flex-col justify-between">
-          <div className="flex-1">
-            <Skeleton className={`h-5 ${titleWidths[variant % titleWidths.length]} mb-2`} />
-            <div className="flex items-center mb-1">
-              <Skeleton className="h-3 w-3 mr-1 rounded-sm" />
-              <Skeleton className="h-4 w-20" />
-            </div>
-            <div className="flex items-center mb-1">
-              <Skeleton className="h-3 w-3 mr-1 rounded-sm" />
-              <Skeleton className={`h-4 ${pathWidths[variant % pathWidths.length]}`} />
+        {isPrefetchingSessions && (
+          <div className="flex justify-center py-8">
+            <div className="flex items-center space-x-2 text-text-secondary">
+              <div className="animate-spin rounded-full h-4 w-4 border-b-2"></div>
+              <span>{intl.formatMessage(i18n.loadingMore)}</span>
             </div>
           </div>
+        )}
+      </div>
+    );
+  };
 
-          <div className="flex items-center justify-between mt-1 pt-2">
-            <div className="flex items-center space-x-3">
-              <div className="flex items-center">
-                <Skeleton className="h-3 w-3 mr-1 rounded-sm" />
-                <Skeleton className="h-4 w-8" />
-              </div>
-              <div className="flex items-center">
-                <Skeleton className="h-3 w-3 mr-1 rounded-sm" />
-                <Skeleton className={`h-4 ${tokenWidths[variant % tokenWidths.length]}`} />
-              </div>
-            </div>
-          </div>
-        </Card>
-      );
-    });
-
-    SessionSkeleton.displayName = 'SessionSkeleton';
-
-    const renderActualContent = () => {
-      if (error) {
-        return (
-          <div className="flex flex-col items-center justify-center h-full text-text-muted">
-            <AlertCircle className="h-12 w-12 text-red-500 mb-4" />
-            <p className="text-lg mb-2">Error Loading Sessions</p>
-            <p className="text-sm text-center mb-4">{error}</p>
-            <Button onClick={loadSessions} variant="default">
-              Try Again
-            </Button>
-          </div>
-        );
-      }
-
-      if (sessions.length === 0) {
-        return (
-          <div className="flex flex-col justify-center h-full text-text-muted">
-            <MessageSquareText className="h-12 w-12 mb-4" />
-            <p className="text-lg mb-2">No chat sessions found</p>
-            <p className="text-sm">Your chat history will appear here</p>
-          </div>
-        );
-      }
-
-      if (dateGroups.length === 0 && searchResults !== null) {
-        return (
-          <div className="flex flex-col items-center justify-center h-full text-text-muted mt-4">
-            <MessageSquareText className="h-12 w-12 mb-4" />
-            <p className="text-lg mb-2">No matching sessions found</p>
-            <p className="text-sm">Try adjusting your search terms</p>
-          </div>
-        );
-      }
-
-      // For regular rendering in grid layout
-      return (
-        <div className="space-y-8">
-          {dateGroups.map((group) => (
-            <div key={group.label} className="space-y-4">
-              <div className="sticky top-0 z-10 bg-background-default/95 backdrop-blur-sm">
-                <h2 className="text-text-muted">{group.label}</h2>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-4">
-                {group.sessions.map((session) => (
-                  <SessionItem
-                    key={session.id}
-                    session={session}
-                    onEditClick={handleEditSession}
-                    onDeleteClick={handleDeleteSession}
-                  />
-                ))}
-              </div>
-            </div>
-          ))}
-        </div>
-      );
-    };
-
-    return (
-      <>
-        <MainPanelLayout>
-          <div className="flex-1 flex flex-col min-h-0">
-            <div className="bg-background-default px-8 pb-8 pt-16">
-              <div className="flex flex-col page-transition">
-                <div className="flex justify-between items-center mb-1">
-                  <h1 className="text-4xl font-light">Chat history</h1>
-                </div>
-                <p className="text-sm text-text-muted mb-4">
-                  View and search your past conversations with Goose.
-                </p>
-              </div>
-            </div>
-
-            <div className="flex-1 min-h-0 relative px-8">
-              <ScrollArea className="h-full" data-search-scroll-area>
-                <div ref={containerRef} className="h-full relative">
-                  <SearchView
-                    onSearch={handleSearch}
-                    onNavigate={handleSearchNavigation}
-                    searchResults={searchResults}
-                    className="relative"
+  return (
+    <>
+      <MainPanelLayout>
+        <div className="flex-1 flex flex-col min-h-0">
+          <div className="bg-background-primary px-8 pb-8 pt-16">
+            <div className="flex flex-col page-transition">
+              <div className="flex justify-between items-center mb-1">
+                <h1 className="text-4xl font-light">{intl.formatMessage(i18n.chatHistory)}</h1>
+                <div className="flex items-center gap-2">
+                  <Button
+                    onClick={handleImportClick}
+                    variant="outline"
+                    size="sm"
+                    className="flex items-center gap-2"
                   >
-                    {/* Skeleton layer - always rendered but conditionally visible */}
-                    <div
-                      className={`absolute inset-0 transition-opacity duration-300 ${
-                        isLoading || showSkeleton
-                          ? 'opacity-100 z-10'
-                          : 'opacity-0 z-0 pointer-events-none'
-                      }`}
-                    >
-                      <div className="space-y-8">
-                        {/* Today section */}
-                        <div className="space-y-4">
-                          <Skeleton className="h-6 w-16" />
-                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-4">
-                            <SessionSkeleton variant={0} />
-                            <SessionSkeleton variant={1} />
-                            <SessionSkeleton variant={2} />
-                            <SessionSkeleton variant={3} />
-                            <SessionSkeleton variant={0} />
-                          </div>
-                        </div>
+                    <Upload className="w-4 h-4" />
+                    {intl.formatMessage(i18n.importSession)}
+                  </Button>
+                </div>
+              </div>
+              <p className="text-sm text-text-secondary mb-4">
+                {intl.formatMessage(i18n.chatHistoryDesc, { shortcut: getSearchShortcutText() })}
+              </p>
+              <label className="flex items-center gap-2 text-sm text-text-secondary mb-4 cursor-pointer w-fit">
+                <Switch
+                  variant="mono"
+                  checked={includeAcpSessions}
+                  onCheckedChange={handleIncludeAcpSessionsChange}
+                />
+                {intl.formatMessage(i18n.includeAcpSessions)}
+              </label>
+            </div>
+          </div>
 
-                        {/* Yesterday section */}
-                        <div className="space-y-4">
-                          <Skeleton className="h-6 w-20" />
-                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-4">
-                            <SessionSkeleton variant={1} />
-                            <SessionSkeleton variant={2} />
-                            <SessionSkeleton variant={3} />
-                            <SessionSkeleton variant={0} />
-                            <SessionSkeleton variant={1} />
-                            <SessionSkeleton variant={2} />
-                          </div>
+          <div className="flex-1 min-h-0 relative">
+            <ScrollArea handleScroll={handleScroll} className="h-full" data-search-scroll-area>
+              <div ref={containerRef} className="h-full relative px-8">
+                <SearchView
+                  onSearch={handleSearch}
+                  className="relative"
+                  placeholder={intl.formatMessage(i18n.searchPlaceholder)}
+                  showCaseSensitive={false}
+                  showNavigation={false}
+                  highlightMatches={false}
+                >
+                  {/* Skeleton layer - always rendered but conditionally visible */}
+                  <div
+                    className={`absolute inset-0 transition-opacity duration-300 ${
+                      isLoading || showSkeleton
+                        ? 'opacity-100 z-10'
+                        : 'opacity-0 z-0 pointer-events-none'
+                    }`}
+                  >
+                    <div className="space-y-8">
+                      {/* Today section */}
+                      <div className="space-y-4">
+                        <Skeleton className="h-6 w-16" />
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-4">
+                          <SessionSkeleton variant={0} />
+                          <SessionSkeleton variant={1} />
+                          <SessionSkeleton variant={2} />
+                          <SessionSkeleton variant={3} />
+                          <SessionSkeleton variant={0} />
                         </div>
+                      </div>
 
-                        {/* Additional section */}
-                        <div className="space-y-4">
-                          <Skeleton className="h-6 w-24" />
-                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-4">
-                            <SessionSkeleton variant={3} />
-                            <SessionSkeleton variant={0} />
-                            <SessionSkeleton variant={1} />
-                          </div>
+                      {/* Yesterday section */}
+                      <div className="space-y-4">
+                        <Skeleton className="h-6 w-20" />
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-4">
+                          <SessionSkeleton variant={1} />
+                          <SessionSkeleton variant={2} />
+                          <SessionSkeleton variant={3} />
+                          <SessionSkeleton variant={0} />
+                          <SessionSkeleton variant={1} />
+                          <SessionSkeleton variant={2} />
+                        </div>
+                      </div>
+
+                      {/* Additional section */}
+                      <div className="space-y-4">
+                        <Skeleton className="h-6 w-24" />
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-4">
+                          <SessionSkeleton variant={3} />
+                          <SessionSkeleton variant={0} />
+                          <SessionSkeleton variant={1} />
                         </div>
                       </div>
                     </div>
+                  </div>
 
-                    {/* Content layer - always rendered but conditionally visible */}
-                    <div
-                      className={`relative transition-opacity duration-300 ${
-                        showContent ? 'opacity-100 z-10' : 'opacity-0 z-0'
-                      }`}
-                    >
-                      {renderActualContent()}
-                    </div>
-                  </SearchView>
-                </div>
-              </ScrollArea>
-            </div>
+                  {/* Content layer - always rendered but conditionally visible */}
+                  <div
+                    className={`relative transition-opacity duration-300 ${
+                      showContent ? 'opacity-100 z-10' : 'opacity-0 z-0'
+                    }`}
+                  >
+                    {renderActualContent()}
+                  </div>
+                </SearchView>
+              </div>
+            </ScrollArea>
           </div>
-        </MainPanelLayout>
+        </div>
+      </MainPanelLayout>
 
-        <EditSessionModal
-          session={editingSession}
-          isOpen={showEditModal}
-          onClose={handleModalClose}
-          onSave={handleModalSave}
-        />
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".json,.jsonl,application/json,application/x-ndjson"
+        onChange={handleImportSession}
+        className="hidden"
+      />
 
-        <ConfirmationModal
-          isOpen={showDeleteConfirmation}
-          title="Delete Session"
-          message={`Are you sure you want to delete the session "${sessionToDelete?.metadata.description || sessionToDelete?.id}"? This action cannot be undone.`}
-          confirmLabel="Delete Session"
-          cancelLabel="Cancel"
-          confirmVariant="destructive"
-          onConfirm={handleConfirmDelete}
-          onCancel={handleCancelDelete}
-        />
-      </>
-    );
-  }
-);
+      <EditSessionModal
+        session={editingSession}
+        isOpen={showEditModal}
+        onClose={handleModalClose}
+        onSave={handleModalSave}
+      />
+
+      <ConfirmationModal
+        isOpen={showDeleteConfirmation}
+        title={intl.formatMessage(i18n.deleteTitle)}
+        message={intl.formatMessage(i18n.deleteMessage, { name: sessionToDelete?.name ?? '' })}
+        confirmLabel={intl.formatMessage(i18n.deleteTitle)}
+        cancelLabel={intl.formatMessage(i18n.cancel)}
+        confirmVariant="destructive"
+        onConfirm={handleConfirmDelete}
+        onCancel={handleCancelDelete}
+      />
+    </>
+  );
+});
 
 SessionListView.displayName = 'SessionListView';
 

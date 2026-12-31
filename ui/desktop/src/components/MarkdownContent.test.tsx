@@ -1,7 +1,11 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render } from '@testing-library/react';
+import { fireEvent, render, type RenderOptions } from '@testing-library/react';
 import { screen, waitFor } from '@testing-library/dom';
 import MarkdownContent from './MarkdownContent';
+import { IntlTestWrapper } from '../i18n/test-utils';
+
+const renderWithIntl = (ui: React.ReactElement, options?: RenderOptions) =>
+  render(ui, { wrapper: IntlTestWrapper, ...options });
 
 // Mock the icons to avoid import issues
 vi.mock('./icons', () => ({
@@ -20,7 +24,7 @@ Contact <admin@example.com> for support.
 
 Use \`Array<T>\` for generics.`;
 
-      render(<MarkdownContent content={content} />);
+      renderWithIntl(<MarkdownContent content={content} />);
 
       await waitFor(() => {
         expect(screen.getByText('Test Title')).toBeInTheDocument();
@@ -44,7 +48,7 @@ This is safe text.
 
 More safe text.`;
 
-      render(<MarkdownContent content={content} />);
+      renderWithIntl(<MarkdownContent content={content} />);
 
       await waitFor(() => {
         expect(screen.getByText('Security Test')).toBeInTheDocument();
@@ -70,7 +74,7 @@ More safe text.`;
 
 Normal text continues.`;
 
-      render(<MarkdownContent content={content} />);
+      renderWithIntl(<MarkdownContent content={content} />);
 
       await waitFor(() => {
         expect(screen.getByText('Comment Test')).toBeInTheDocument();
@@ -93,7 +97,7 @@ console.log(html);
 
 <div>This should be wrapped</div>`;
 
-      render(<MarkdownContent content={content} />);
+      renderWithIntl(<MarkdownContent content={content} />);
 
       await waitFor(() => {
         expect(screen.getByText('Code Block Test')).toBeInTheDocument();
@@ -119,7 +123,7 @@ console.log(html);
 3. Real markup: <input type="text" disabled>
 4. Placeholder path: <project-root>/src`;
 
-      render(<MarkdownContent content={content} />);
+      renderWithIntl(<MarkdownContent content={content} />);
 
       await waitFor(() => {
         expect(screen.getByText('Mixed Content Test')).toBeInTheDocument();
@@ -148,7 +152,7 @@ console.log(html);
 console.log('Hello, World!');
 \`\`\``;
 
-      render(<MarkdownContent content={content} />);
+      renderWithIntl(<MarkdownContent content={content} />);
 
       await waitFor(() => {
         expect(screen.getByText(/console/)).toBeInTheDocument();
@@ -160,13 +164,48 @@ console.log('Hello, World!');
     it('renders inline code', async () => {
       const content = 'Use `console.log()` to debug.';
 
-      render(<MarkdownContent content={content} />);
+      renderWithIntl(<MarkdownContent content={content} />);
 
       await waitFor(() => {
         expect(screen.getByText(/Use/)).toBeInTheDocument();
         expect(screen.getByText(/to debug/)).toBeInTheDocument();
         expect(screen.getByText('console.log()')).toBeInTheDocument();
       });
+    });
+
+    it('renders untagged fenced code blocks (no language) through the same CodeBlock component as tagged blocks', async () => {
+      const plainTextBlock = [
+        'first line of plain text',
+        'second line of plain text',
+        '',
+        'line after a blank line',
+      ].join('\n');
+      const content = ['```', plainTextBlock, '```'].join('\n');
+
+      const { container } = renderWithIntl(<MarkdownContent content={content} />);
+
+      await waitFor(() => {
+        expect(screen.getByText(/first line of plain text/)).toBeInTheDocument();
+      });
+
+      // There should be exactly one <pre> element wrapping exactly one <code>
+      // element that contains the entire multi-line block as a single node,
+      // rather than one <code>/<pre> pairing per line.
+      const preElements = container.querySelectorAll('pre');
+      expect(preElements).toHaveLength(1);
+
+      const codeElementsInsidePre = preElements[0].querySelectorAll('code');
+      expect(codeElementsInsidePre).toHaveLength(1);
+      expect(codeElementsInsidePre[0].textContent).toContain('first line of plain text');
+      expect(codeElementsInsidePre[0].textContent).toContain('line after a blank line');
+
+      // The block should NOT use the small single-line "inline code" badge
+      // style - that would indicate the bug regressed.
+      expect(codeElementsInsidePre[0].className).not.toContain('bg-inline-code');
+
+      // It should get the same hover "copy" button that tagged code blocks
+      // get, since it now renders through the shared CodeBlock component.
+      expect(preElements[0].querySelector('[data-testid="copy-icon"]')).toBeInTheDocument();
     });
   });
 
@@ -176,7 +215,7 @@ console.log('Hello, World!');
 ## H2 Header
 ### H3 Header`;
 
-      render(<MarkdownContent content={content} />);
+      renderWithIntl(<MarkdownContent content={content} />);
 
       await waitFor(() => {
         expect(screen.getByRole('heading', { level: 1, name: 'H1 Header' })).toBeInTheDocument();
@@ -193,7 +232,7 @@ console.log('Hello, World!');
 1. Numbered 1
 2. Numbered 2`;
 
-      render(<MarkdownContent content={content} />);
+      renderWithIntl(<MarkdownContent content={content} />);
 
       await waitFor(() => {
         expect(screen.getByText('Item 1')).toBeInTheDocument();
@@ -207,7 +246,7 @@ console.log('Hello, World!');
     it('renders links with correct attributes', async () => {
       const content = '[Visit Block](https://block.dev)';
 
-      render(<MarkdownContent content={content} />);
+      renderWithIntl(<MarkdownContent content={content} />);
 
       await waitFor(() => {
         const link = screen.getByRole('link', { name: 'Visit Block' });
@@ -218,13 +257,27 @@ console.log('Hello, World!');
       });
     });
 
+    it('delegates unknown protocol confirmation to the main process once', async () => {
+      const openExternal = vi.fn().mockResolvedValue('cancelled');
+      window.electron.openExternal = openExternal;
+      renderWithIntl(<MarkdownContent content="[Open app](custom-handler:resource)" />);
+
+      fireEvent.click(await screen.findByRole('link', { name: 'Open app' }));
+
+      await waitFor(() => {
+        expect(openExternal).toHaveBeenCalledOnce();
+        expect(openExternal).toHaveBeenCalledWith('custom-handler:resource');
+      });
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    });
+
     it('renders tables correctly', async () => {
       const content = `| Name | Value |
 |------|-------|
 | Test | 123   |
 | Demo | 456   |`;
 
-      render(<MarkdownContent content={content} />);
+      renderWithIntl(<MarkdownContent content={content} />);
 
       await waitFor(() => {
         expect(screen.getByText('Name')).toBeInTheDocument();
@@ -239,7 +292,7 @@ console.log('Hello, World!');
 
   describe('Error Handling', () => {
     it('handles empty content gracefully', async () => {
-      render(<MarkdownContent content="" />);
+      renderWithIntl(<MarkdownContent content="" />);
 
       // Should not throw and should render the component
       const container = document.querySelector('.w-full.overflow-x-hidden');
@@ -252,7 +305,7 @@ console.log('Hello, World!');
 \`\`\`
 Unclosed code block`;
 
-      render(<MarkdownContent content={content} />);
+      renderWithIntl(<MarkdownContent content={content} />);
 
       await waitFor(() => {
         // Should still render what it can
@@ -267,7 +320,7 @@ Unclosed code block`;
 Second line
 Third line`;
 
-      const { container } = render(<MarkdownContent content={content} />);
+      const { container } = renderWithIntl(<MarkdownContent content={content} />);
 
       await waitFor(() => {
         // Check that all text content is present (text may be split by <br> tags)
@@ -289,7 +342,7 @@ line breaks.
 - List item 1
 - List item 2`;
 
-      const { container } = render(<MarkdownContent content={content} />);
+      const { container } = renderWithIntl(<MarkdownContent content={content} />);
 
       await waitFor(() => {
         expect(screen.getByRole('heading', { level: 1, name: 'Header' })).toBeInTheDocument();
@@ -309,7 +362,7 @@ with line break
 \`code\` and
 more text`;
 
-      const { container } = render(<MarkdownContent content={content} />);
+      const { container } = renderWithIntl(<MarkdownContent content={content} />);
 
       await waitFor(() => {
         // Bold text should still work
@@ -331,7 +384,7 @@ more text`;
 
 Another very long URL: https://www.example.com/very/long/path/with/many/segments/and/parameters?param1=value1&param2=value2&param3=value3&param4=value4&param5=value5`;
 
-      const { container } = render(<MarkdownContent content={content} />);
+      const { container } = renderWithIntl(<MarkdownContent content={content} />);
 
       await waitFor(() => {
         expect(screen.getByText(/Check out this document/)).toBeInTheDocument();
@@ -354,7 +407,7 @@ Another very long URL: https://www.example.com/very/long/path/with/many/segments
         'https://example-docs.com/document/d/1oruk3lcrnhoOXMFzBJB8X6qQ5AtQTmj4XXxXk3xK-3g/edit?usp=sharing&mode=edit&version=1';
       const content = `[Click here for the document](${longUrl})`;
 
-      render(<MarkdownContent content={content} />);
+      renderWithIntl(<MarkdownContent content={content} />);
 
       await waitFor(() => {
         const link = screen.getByRole('link', { name: 'Click here for the document' });
@@ -370,7 +423,7 @@ Another very long URL: https://www.example.com/very/long/path/with/many/segments
 2. Another long URL: https://www.example.com/very/long/path/with/many/segments/and/parameters?param1=value1&param2=value2&param3=value3
 3. Third URL: https://api.example.com/v1/users/12345/documents/67890/attachments/abcdef123456789?format=json&include=metadata&sort=created_at`;
 
-      render(<MarkdownContent content={content} />);
+      renderWithIntl(<MarkdownContent content={content} />);
 
       await waitFor(() => {
         expect(screen.getByText(/Here are some long URLs/)).toBeInTheDocument();
@@ -382,12 +435,65 @@ Another very long URL: https://www.example.com/very/long/path/with/many/segments
 
     it('applies word-break CSS classes to the container', () => {
       const content = 'Test content';
-      render(<MarkdownContent content={content} />);
+      renderWithIntl(<MarkdownContent content={content} />);
 
       const markdownContainer = document.querySelector('.prose');
       expect(markdownContainer).toBeInTheDocument();
       expect(markdownContainer).toHaveClass('prose-a:break-all');
       expect(markdownContainer).toHaveClass('prose-a:overflow-wrap-anywhere');
+    });
+  });
+
+  describe('KaTeX Math Rendering - singleDollarTextMath: false', () => {
+    it('treats single dollar signs as plain text', async () => {
+      const content = 'The formula $x_i$ represents the i-th element.';
+
+      const { container } = renderWithIntl(<MarkdownContent content={content} />);
+
+      await waitFor(() => {
+        const katexElements = container.querySelectorAll('.katex');
+        expect(katexElements.length).toBe(0);
+        expect(container).toHaveTextContent('$x_i$');
+      });
+    });
+
+    it('renders double dollar signs as display math', async () => {
+      const content = `Calculate
+
+$$
+x^2 + y^2
+$$
+
+for the result.`;
+
+      const { container } = renderWithIntl(<MarkdownContent content={content} />);
+
+      await waitFor(() => {
+        const katexDisplay = container.querySelector('.katex-display');
+        expect(katexDisplay).toBeInTheDocument();
+      });
+    });
+
+    it('handles shell commands without triggering math mode', async () => {
+      const content = 'Run echo "$FOO_BAR" to see the value.';
+
+      const { container } = renderWithIntl(<MarkdownContent content={content} />);
+
+      await waitFor(() => {
+        const katexElements = container.querySelectorAll('.katex');
+        expect(katexElements.length).toBe(0);
+        expect(container).toHaveTextContent('$FOO_BAR');
+      });
+    });
+
+    it('preserves math in code blocks', async () => {
+      const content = 'The formula `math\nx^2\n` uses inline code.';
+
+      const { container } = renderWithIntl(<MarkdownContent content={content} />);
+
+      await waitFor(() => {
+        expect(container).toHaveTextContent('x^2');
+      });
     });
   });
 });

@@ -1,5 +1,5 @@
 {
-  description = "Goose - An AI agent CLI";
+  description = "goose - An AI agent CLI";
 
   inputs = {
     flake-utils.url = "github:numtide/flake-utils";
@@ -30,36 +30,37 @@
         
         darwinInputs = with pkgs; [
           libiconv
-          darwin.apple_sdk.frameworks.Security
-          darwin.apple_sdk.frameworks.SystemConfiguration
-          darwin.apple_sdk.frameworks.CoreServices
+          apple-sdk
         ];
         
         buildInputs = commonInputs
           ++ pkgs.lib.optionals pkgs.stdenv.isDarwin darwinInputs;
       in
       {
-        defaultPackage = pkgs.rustPlatform.buildRustPackage {
+        packages.default = pkgs.rustPlatform.buildRustPackage {
           pname = cargoToml.package.name;
           version = workspaceToml.workspace.package.version;
-          src = ./.;
+          src = self;
 
           cargoLock = {
             lockFile = ./Cargo.lock;
             outputHashes = {
-              # Patch required for Windows cross-compilation
-              # See: https://github.com/nmathewson/crunchy/tree/cross-compilation-fix
-              "crunchy-0.2.3" = "sha256-CBW3/JuMoNa6MWia6BQo07LQrH5JQbb20vuCqhyFL0Y=";
+              "cudaforge-0.1.6" = "sha256-w0e/mfx08BkphDEFEWxuyxyZu/gHiG0m6RHx+3BLzDY=";
             };
           };
 
+          LIBCLANG_PATH = "${pkgs.libclang.lib}/lib";
+
           nativeBuildInputs = with pkgs; [
             pkg-config
+            clang
+            cmake
           ];
 
           buildInputs = with pkgs; [
             openssl
-            xorg.libxcb  # Required for xcap screenshot functionality
+            cacert       # CA certificates for tests
+            libxcb       # Required for xcap screenshot functionality
             dbus         # Required for system integration features
           ] ++ pkgs.lib.optionals pkgs.stdenv.isDarwin darwinInputs;
 
@@ -85,21 +86,28 @@
             description = workspaceToml.workspace.package.description;
             homepage = workspaceToml.workspace.package.repository;
             license = licenses.asl20;  # Maps from "Apache-2.0" in Cargo.toml
+            mainProgram = "goose";
           };
         };
 
-        devShell = pkgs.mkShell {
+        devShells.default = pkgs.mkShell {
           packages = buildInputs ++ (with pkgs; [
             cargo-watch
             cargo-edit
             clippy
+            gemini-cli # potentially useful during dev/testing
+            go_1_25 # 'just' run-ui
+            just # used in dev/test
+            nodejs_24 # 'just' run-ui
+            ripgrep
             rustfmt
-            xorg.libxcb
+            libxcb
             dbus
+            yarn # 'just' install-deps
           ]);
           
           shellHook = ''
-            echo "Goose development environment"
+            echo "goose development environment"
             echo "Rust version: $(rustc --version)"
             echo ""
             echo "Commands:"

@@ -20,14 +20,31 @@
     "id": "alby-mcp",
     "name": "Alby",
     "description": "Bitcoin Lightning Network integration",
-    "command": "npx -y @getalby/alby-mcp-server",
+    "command": "npx -y @getalby/mcp",
     "link": "https://github.com/getalby/mcp",
     "installation_notes": "Install using npx package manager.",
     "is_builtin": false,
     "endorsed": false,
     "environmentVariables": [
       {
-        "name": "ALBY_API_TOKEN",
+        "name": "NWC_CONNECTION_STRING",
+        "description": "NWC connection secret from your lightning wallet",
+        "required": true
+      }
+    ]
+  },
+  {
+    "id": "apify",
+    "name": "Apify",
+    "description": "Extract data from any website with thousands of scrapers, crawlers, and automations on Apify Store \u26a1",
+    "command": "npx -y @apify/actors-mcp-server",
+    "link": "https://github.com/apify/apify-mcp-server",
+    "installation_notes": "Install using npx. Requires an Apify API token.",
+    "is_builtin": false,
+    "endorsed": true,
+    "environmentVariables": [
+      {
+        "name": "APIFY_TOKEN",
         "description": "Required environment variable",
         "required": true
       }
@@ -55,119 +72,96 @@
     "name": "Auto Visualiser",
     "description": "Automatic data visualisation via MCP-UI",
     "command": "",
-    "link": "https://github.com/block/goose/tree/main/crates/goose-mcp/src/autovisualiser",
-    "installation_notes": "This is a built-in extension that comes with Goose and can be enabled on the Extensions page.",
+    "link": "https://github.com/aaif-goose/goose/tree/main/crates/goose-mcp/src/autovisualiser",
+    "installation_notes": "This is a built-in extension that comes with goose. No installation required.",
     "is_builtin": true,
     "endorsed": true,
     "environmentVariables": []
   },
   {
-    "id": "blender-mcp",
-    "name": "Blender",
-    "description": "3D modeling and animation integration",
-    "command": "uvx blender-mcp",
-    "link": "https://github.com/ahujasid/blender-mcp",
-    "installation_notes": "Install using uvx package manager.",
+    "id": "beads",
+    "name": "Beads",
+    "description": "Git-backed issue tracker for AI agent task management",
+    "command": "uvx beads-mcp",
+    "link": "https://github.com/steveyegge/beads",
+    "installation_notes": "Install using uvx package manager. Requires uv to be installed.",
     "is_builtin": false,
     "endorsed": false,
     "environmentVariables": []
   },
   {
-    "id": "brave-mcp",
-    "name": "Brave Search",
-    "description": "Web search capabilities powered by Brave",
-    "command": "npx -y @brave/brave-search-mcp",
-    "link": "https://github.com/brave/brave-search-mcp",
-    "installation_notes": "Install using npx package manager.",
+    "id": "blender-mcp",
+    "name": "Blender",
+    "description": "3D modeling and animation integration (requires local server setup)",
+    "command": "uvx blender-mcp",
+    "link": "https://github.com/ahujasid/blender-mcp",
+    "installation_notes": "Install using uvx package manager. You must first download Blender, add the Blender MCP addon, and start the Blender MCP server.",
     "is_builtin": false,
-    "endorsed": true,
-    "environmentVariables": [
-      {
-        "name": "BRAVE_API_KEY",
-        "description": "Required environment variable",
-        "required": true
-      }
-    ]
+    "endorsed": false,
+    "environmentVariables": []
   },
   {
     "id": "browserbase-mcp",
     "name": "Browserbase",
     "description": "Browser automation and web scraping",
-    "command": "npx -y @browserbasehq/mcp-server-browserbase",
+    "command": "npx -y @browserbasehq/mcp",
     "link": "https://github.com/browserbase/mcp-server-browserbase",
     "installation_notes": "Install using npx package manager.",
     "is_builtin": false,
     "endorsed": true,
     "environmentVariables": [
       {
+        "name": "BROWSERBASE_PROJECT_ID",
+        "description": "Required environment variable",
+        "required": true
+      },
+      {
         "name": "BROWSERBASE_API_KEY",
+        "description": "Required environment variable",
+        "required": true
+      },
+      {
+        "name": "GEMINI_API_KEY",
         "description": "Required environment variable",
         "required": true
       }
     ]
   },
   {
-    "id": "cloudflare-mcp",
-    "name": "Cloudflare",
-    "description": "Cloudflare API integration for DNS and domain management",
-    "command": "npx -y @cloudflare/mcp-server-cloudflare",
-    "link": "https://github.com/cloudflare/mcp-server-cloudflare",
+    "id": "chrome-devtools-mcp",
+    "name": "Chrome DevTools",
+    "description": "Control and inspect a live Chrome browser",
+    "command": "npx -y chrome-devtools-mcp@latest",
+    "link": "https://github.com/ChromeDevTools/chrome-devtools-mcp",
     "installation_notes": "Install using npx package manager.",
     "is_builtin": false,
     "endorsed": true,
-    "environmentVariables": [
-      {
-        "name": "CLOUDFLARE_API_TOKEN",
-        "description": "Required environment variable",
-        "required": true
-      }
-    ]
+    "environmentVariables": []
   },
   {
     "id": "cloudinary-asset-management-mcp",
     "name": "Cloudinary Asset Management",
     "description": "Cloud-based image and video management",
-    "command": "npx -y cloudinary-asset-management-mcp",
+    "command": "npx -y --package @cloudinary/asset-management -- mcp start",
     "link": "https://github.com/cloudinary/asset-management-js",
-    "installation_notes": "Install using npx package manager.",
+    "installation_notes": "Requires Node.js v20 or greater. Get your Cloudinary URL from the Cloudinary Console (https://console.cloudinary.com/settings/api-keys).",
     "is_builtin": false,
     "endorsed": true,
     "environmentVariables": [
       {
-        "name": "CLOUDINARY_CLOUD_NAME",
-        "description": "Required environment variable",
-        "required": true
-      },
-      {
-        "name": "CLOUDINARY_API_KEY",
-        "description": "Required environment variable",
-        "required": true
-      },
-      {
-        "name": "CLOUDINARY_API_SECRET",
-        "description": "Required environment variable",
+        "name": "CLOUDINARY_URL",
+        "description": "Your Cloudinary URL (cloudinary://api_key:api_secret@cloud_name)",
         "required": true
       }
     ]
-  },
-  {
-    "id": "cognee-mcp",
-    "name": "Cognee",
-    "description": "Knowledge graph and cognitive AI capabilities",
-    "command": "uvx cognee-mcp",
-    "link": "https://github.com/topoteretes/cognee",
-    "installation_notes": "Install using uvx package manager.",
-    "is_builtin": false,
-    "endorsed": false,
-    "environmentVariables": []
   },
   {
     "id": "computercontroller",
     "name": "Computer Controller",
     "description": "Built-in computer controls for webscraping, file caching, and automations",
     "command": "",
-    "link": "https://github.com/block/goose/tree/main/crates/goose-mcp/src/computercontroller",
-    "installation_notes": "This is a built-in extension that comes with Goose and can be enabled on the Extensions page.",
+    "link": "https://github.com/aaif-goose/goose/tree/main/crates/goose-mcp/src/computercontroller",
+    "installation_notes": "This is a built-in extension that comes with goose. No installation required.",
     "is_builtin": true,
     "endorsed": true,
     "environmentVariables": []
@@ -175,7 +169,7 @@
   {
     "id": "container-use",
     "name": "Container Use",
-    "description": "Integrate container workflows with Goose using the Container-Use MCP",
+    "description": "Integrate container workflows with goose using the Container-Use MCP",
     "command": "npx -y mcp-remote https://container-use.com/mcp",
     "link": "https://container-use.com",
     "installation_notes": "Requires Node.js and Docker.",
@@ -195,18 +189,51 @@
     "environmentVariables": []
   },
   {
-    "id": "developer",
-    "name": "Developer",
-    "description": "Built-in developer tools for file editing and shell command execution",
+    "id": "datahub-mcp",
+    "name": "DataHub",
+    "description": "Data discovery and metadata platform for exploring datasets, lineage, and queries",
+    "command": "uvx mcp-server-datahub@latest",
+    "link": "https://github.com/acryldata/mcp-server-datahub",
+    "installation_notes": "Install using uvx package manager. Requires Python 3.10+ and uv. Works with both DataHub Cloud and self-hosted DataHub instances.",
+    "is_builtin": false,
+    "endorsed": true,
+    "environmentVariables": [
+      {
+        "name": "DATAHUB_GMS_URL",
+        "description": "DataHub GMS URL (e.g., https://your-instance.acryl.io or http://localhost:8080)",
+        "required": true
+      },
+      {
+        "name": "DATAHUB_GMS_TOKEN",
+        "description": "DataHub Personal Access Token for authentication",
+        "required": true
+      }
+    ]
+  },
+  {
+    "id": "code_execution",
+    "name": "Code Mode",
+    "description": "Execute JavaScript code to interact with MCP tools efficiently",
     "command": "",
-    "link": "https://github.com/block/goose/tree/main/crates/goose-mcp/src/developer",
-    "installation_notes": "This is a built-in extension that comes with Goose by default. No installation required.",
+    "link": "https://github.com/aaif-goose/goose/tree/main/crates/goose/src/agents/platform_extensions/code_execution.rs",
+    "installation_notes": "This is a built-in platform extension that comes with goose. No installation required.",
     "is_builtin": true,
     "endorsed": true,
     "environmentVariables": []
   },
   {
-    "id": "dev-to",
+    "id": "developer",
+    "name": "Developer",
+    "description": "Built-in developer tools for file editing and shell command execution",
+    "command": "",
+    "link": "https://github.com/aaif-goose/goose/tree/main/crates/goose-mcp/src/developer",
+    "installation_notes": "This is a built-in extension that comes with goose and is enabled by default. No installation required.",
+    "is_builtin": true,
+    "endorsed": true,
+    "environmentVariables": []
+  },
+  {
+    "id": "dev.to",
     "name": "Dev.to",
     "description": "Access Dev.to articles and content (requires local server setup)",
     "url": "http://localhost:3000/mcp",
@@ -221,9 +248,9 @@
     "id": "elevenlabs-mcp",
     "name": "ElevenLabs",
     "description": "Text-to-speech and voice synthesis",
-    "command": "npx -y elevenlabs-mcp",
+    "command": "uvx elevenlabs-mcp",
     "link": "https://github.com/elevenlabs/elevenlabs-mcp",
-    "installation_notes": "Install using npx package manager.",
+    "installation_notes": "Install using uvx package manager.",
     "is_builtin": false,
     "endorsed": true,
     "environmentVariables": [
@@ -233,6 +260,34 @@
         "required": true
       }
     ]
+  },
+  {
+    "id": "exa",
+    "name": "Exa Search",
+    "description": "AI-powered web search with neural and keyword capabilities",
+    "command": "npx -y exa-mcp-server",
+    "link": "https://github.com/exa-labs/exa-mcp-server",
+    "installation_notes": "Install using npx package manager. Requires Exa API key.",
+    "is_builtin": false,
+    "endorsed": false,
+    "environmentVariables": [
+      {
+        "name": "EXA_API_KEY",
+        "description": "API key for Exa web search service",
+        "required": true
+      }
+    ]
+  },
+  {
+    "id": "excalidraw-mcp-app",
+    "name": "Excalidraw",
+    "description": "Excalidraw MCP App for diagrammin",
+    "url": "https://excalidraw-mcp-app.vercel.app/mcp",
+    "link": "https://github.com/excalidraw/excalidraw-mcp",
+    "is_builtin": false,
+    "endorsed": true,
+    "environmentVariables": [],
+    "type": "streamable-http"
   },
   {
     "id": "fetch",
@@ -258,15 +313,16 @@
     "environmentVariables": []
   },
   {
-    "id": "filesystem-mcp",
-    "name": "Filesystem",
-    "description": "File system operations and management",
-    "command": "uvx mcp-server-filesystem",
-    "link": "https://github.com/modelcontextprotocol/servers",
-    "installation_notes": "Install using uvx package manager.",
+    "id": "glif",
+    "name": "Glif",
+    "description": "Generate images, video, and audio with Glif's media-generation agent",
+    "url": "https://glif.app/api/mcp",
+    "link": "https://glif.app/mcp",
+    "installation_notes": "Hosted remote server. Sign in with your Glif account via OAuth on first connect.",
     "is_builtin": false,
-    "endorsed": true,
-    "environmentVariables": []
+    "endorsed": false,
+    "environmentVariables": [],
+    "type": "streamable-http"
   },
   {
     "id": "github-mcp",
@@ -274,13 +330,14 @@
     "description": "GitHub repository management and operations",
     "url": "https://api.githubcopilot.com/mcp/",
     "link": "https://github.com/github/github-mcp-server",
-    "installation_notes": "This is a remote extension. Configure using the endpoint URL in Goose settings.",
+    "installation_notes": "This is a remote extension that requires a GitHub Personal Access Token as a Request Header e.g Authorization: Bearer <YOUR_GITHUB_PERSONAL_ACCESS_TOKEN>.",
     "is_builtin": false,
     "endorsed": true,
-    "environmentVariables": [
+    "environmentVariables": [],
+    "headers": [
       {
-        "name": "GITHUB_PERSONAL_ACCESS_TOKEN",
-        "description": "Required environment variable",
+        "name": "Authorization",
+        "description": "Bearer <YOUR_GITHUB_PERSONAL_ACCESS_TOKEN>",
         "required": true
       }
     ],
@@ -297,43 +354,9 @@
     "environmentVariables": []
   },
   {
-    "id": "google-drive-mcp",
-    "name": "Google Drive",
-    "description": "Google Drive file management and operations",
-    "command": "npx -y @google/drive-mcp",
-    "link": "https://github.com/google/drive-mcp",
-    "installation_notes": "Install using npx package manager.",
-    "is_builtin": false,
-    "endorsed": true,
-    "environmentVariables": [
-      {
-        "name": "GOOGLE_DRIVE_CREDENTIALS",
-        "description": "Required environment variable",
-        "required": true
-      }
-    ]
-  },
-  {
-    "id": "google-maps-mcp",
-    "name": "Google Maps",
-    "description": "Maps, geocoding, and location services",
-    "command": "npx -y @google/maps-mcp",
-    "link": "https://github.com/google/maps-mcp",
-    "installation_notes": "Install using npx package manager.",
-    "is_builtin": false,
-    "endorsed": true,
-    "environmentVariables": [
-      {
-        "name": "GOOGLE_MAPS_API_KEY",
-        "description": "Required environment variable",
-        "required": true
-      }
-    ]
-  },
-  {
     "id": "goose-docs",
-    "name": "Goose Docs",
-    "description": "GitMCP for Goose documentation",
+    "name": "goose Docs",
+    "description": "GitMCP for goose documentation",
     "command": "npx mcp-remote https://block.gitmcp.io/goose/",
     "link": "https://github.com/idosal/git-mcp",
     "is_builtin": false,
@@ -341,27 +364,27 @@
     "environmentVariables": []
   },
   {
-    "id": "jetbrains",
-    "name": "JetBrains",
-    "description": "Integrate Goose with any JetBrains IDE",
-    "command": "npx -y @jetbrains/mcp-proxy",
-    "link": "https://github.com/JetBrains/mcp-jetbrains",
-    "installation_notes": "Install using npx package manager. Requires the MCP Server plugin to be installed in your JetBrains IDE.",
+    "id": "gotoHuman-mcp",
+    "name": "gotoHuman MCP Server",
+    "description": "Adds human approvals into your workflows",
+    "command": "npx -y @gotohuman/mcp-server",
+    "link": "https://github.com/gotohuman/gotohuman-mcp-server",
+    "installation_notes": "Install using npx package manager.",
     "is_builtin": false,
-    "endorsed": true,
+    "endorsed": false,
     "environmentVariables": []
   },
   {
-    "id": "kiwi-flight-search",
-    "name": "Kiwi Flight Search",
-    "description": "Search for flights",
-    "url": "https://mcp.kiwi.com",
-    "link": "https://mcp-install-instructions.alpic.cloud/servers/kiwi-com-flight-search",
-    "installation_notes": "This is a remote extension. Configure using the endpoint URL in Goose settings.",
+    "id": "jetbrains",
+    "name": "JetBrains",
+    "description": "Integrate with any JetBrains IDE (requires local setup, dependent on your IDE version)",
+    "command": "",
+    "show_install_command": false,
+    "link": "https://github.com/JetBrains/mcp-jetbrains",
+    "installation_notes": "Requires IDE v2025.2+. Use STDIO from Settings > Tools > MCP Server.",
     "is_builtin": false,
     "endorsed": true,
-    "environmentVariables": [],
-    "type": "streamable-http"
+    "environmentVariables": []
   },
   {
     "id": "knowledge_graph_memory",
@@ -375,23 +398,40 @@
     "environmentVariables": []
   },
   {
-    "id": "mbot-mcp",
-    "name": "MBot",
-    "description": "Chatbot and conversational AI integration",
-    "command": "npx -y mbot-mcp",
-    "link": "https://github.com/deemkeen/mbotmcp",
-    "installation_notes": "Install using npx package manager.",
+    "id": "linux-mcp-server",
+    "name": "Linux MCP Server",
+    "description": "Tools to allow LLM clients to interact with Linux systems remotely",
+    "command": "uvx linux-mcp-server",
+    "documentation": "https://rhel-lightspeed.github.io/linux-mcp-server/clients/#environment-variables",
+    "link": "https://github.com/rhel-lightspeed/linux-mcp-server",
+    "installation_notes": "Install using uvx package manager. Note: This is a read-only mcp server for discovering and interacting with remote/local systems.",
     "is_builtin": false,
     "endorsed": false,
-    "environmentVariables": []
+    "environmentVariables": [
+      {
+        "name": "LINUX_MCP_USER",
+        "description": "Default username for SSH connections",
+        "required": false
+      },
+      {
+        "name": "LINUX_MCP_SSH_KEY_PATH",
+        "description": "Path to SSH private key",
+        "required": false
+      },
+      {
+        "name": "LINUX_MCP_VERIFY_HOST_KEYS",
+        "description": "Verify remote host identity via known_hosts",
+        "required": false
+      }
+    ]
   },
   {
     "id": "memory",
     "name": "Memory",
     "description": "Built-in memory system for persistent context and information storage",
     "command": "",
-    "link": "https://github.com/block/goose/tree/main/crates/goose-mcp/src/memory",
-    "installation_notes": "This is a built-in extension that comes with Goose and can be enabled on the Extensions page.",
+    "link": "https://github.com/aaif-goose/goose/tree/main/crates/goose-mcp/src/memory",
+    "installation_notes": "This is a built-in extension that comes with goose. No installation required.",
     "is_builtin": true,
     "endorsed": true,
     "environmentVariables": []
@@ -400,12 +440,29 @@
     "id": "mongodb",
     "name": "MongoDB",
     "description": "MongoDB database integration",
-    "command": "npx -y mongodb-mcp-server --connection-string mongodb://localhost:27017",
+    "command": "npx -y mongodb-mcp-server --connectionString mongodb://localhost:27017",
     "link": "https://github.com/mongodb-js/mongodb-mcp-server",
-    "installation_notes": "Install using npx package manager. Update connection-string as needed to match your MongoDB environment.",
+    "installation_notes": "Install using npx package manager. Update connectionString as needed to match your MongoDB environment.",
     "is_builtin": false,
     "endorsed": true,
     "environmentVariables": []
+  },
+  {
+    "id": "nano-banana-mcp",
+    "name": "Nano Banana",
+    "description": "AI-powered image generation and editing",
+    "command": "npx nano-banana-mcp",
+    "link": "https://github.com/ConechoAI/Nano-Banana-MCP",
+    "installation_notes": "Install using npx package manager.",
+    "is_builtin": false,
+    "endorsed": false,
+    "environmentVariables": [
+      {
+        "name": "GEMINI_API_KEY",
+        "description": "API key from Google AI Studio",
+        "required": true
+      }
+    ]
   },
   {
     "id": "neon",
@@ -413,8 +470,8 @@
     "description": "Manage Neon Postgres databases, projects, and branches",
     "type": "streamable-http",
     "url": "https://mcp.neon.tech/mcp",
-    "link": "https://github.com/neondatabase-labs/mcp-server-neon",
-    "installation_notes": "Streaming HTTP extension with OAuth browser authentication to your Neon account.",
+    "link": "https://github.com/neondatabase/mcp-server-neon",
+    "installation_notes": "Streamable HTTP extension with OAuth browser authentication to your Neon account.",
     "is_builtin": false,
     "endorsed": true,
     "environmentVariables": []
@@ -423,7 +480,7 @@
     "id": "netlify-mcp",
     "name": "Netlify",
     "description": "Web deployment and hosting automation",
-    "command": "npx -y netlify-mcp",
+    "command": "npx -y @netlify/mcp",
     "link": "https://github.com/netlify/netlify-mcp",
     "installation_notes": "Install using npx package manager.",
     "is_builtin": false,
@@ -440,9 +497,38 @@
     "id": "nostrbook-mcp",
     "name": "NostrBook",
     "description": "Nostr protocol integration for decentralized social",
-    "command": "npx -y nostrbook-mcp",
-    "link": "https://github.com/nostrbook/nostrbook-mcp",
+    "command": "npx -y @nostrbook/mcp@latest",
+    "link": "https://gitlab.com/soapbox-pub/nostrbook",
     "installation_notes": "Install using npx package manager.",
+    "is_builtin": false,
+    "endorsed": false,
+    "environmentVariables": []
+  },
+  {
+    "id": "openmetadata",
+    "name": "OpenMetadata",
+    "description": "Bring OpenMetadata's single source of truth across your data systems to agents",
+    "command": "npx -y mcp-remote http://localhost:8585/mcp --auth-server-url=http://localhost:8585/mcp --client-id=openmetadata --verbose --clean --header Authorization:${AUTH_HEADER}",
+    "link": "https://github.com/open-metadata/OpenMetadata",
+    "installation_notes": "Install using npx package manager.",
+    "is_builtin": false,
+    "endorsed": true,
+    "environmentVariables": [
+      {
+        "name": "AUTH_HEADER",
+        "description": "OpenMetadata Personal Access Token",
+        "required": true
+      }
+    ]
+  },
+  {
+    "id": "ophis",
+    "name": "Ophis",
+    "description": "Natural-language intent DEX aggregator with a keyless MCP server for AI agents",
+    "type": "streamable-http",
+    "url": "https://mcp.ophis.fi/mcp",
+    "link": "https://github.com/ophis-fi/ophis",
+    "installation_notes": "Streamable HTTP extension. No API key or environment variables required.",
     "is_builtin": false,
     "endorsed": false,
     "environmentVariables": []
@@ -462,13 +548,23 @@
     "id": "pieces",
     "name": "Pieces",
     "description": "Provides access to your Pieces long-term memory. You need to have Pieces installed to use this.",
-    "url": "http://localhost:39300/model_context_protocol/2024-11-05/sse",
+    "command": "uvx --from pieces-cli pieces --ignore-onboarding mcp start",
     "link": "https://pieces.app?utm_source=goose&utm_medium=collab&utm_campaign=mcp",
-    "installation_notes": "You need to install Pieces first, and have this running.",
+    "installation_notes": "Install PiecesOS first.",
     "is_builtin": false,
     "endorsed": true,
-    "environmentVariables": [],
-    "type": "remote"
+    "environmentVariables": []
+  },
+  {
+    "id": "pngmeta",
+    "name": "PNG Metadata",
+    "description": "Read and write PNG metadata (tEXt, iTXt, zTXt chunks and XMP)",
+    "command": "uvx --from pngmeta[mcp] pngmeta-mcp",
+    "link": "https://github.com/james-see/pngmeta",
+    "installation_notes": "Install using uvx. Requires pngmeta[mcp] extra.",
+    "is_builtin": false,
+    "endorsed": false,
+    "environmentVariables": []
   },
   {
     "id": "playwright",
@@ -482,60 +578,58 @@
     "environmentVariables": []
   },
   {
-    "id": "postgres-mcp",
-    "name": "PostgreSQL",
-    "description": "PostgreSQL database integration",
-    "command": "uvx mcp-server-postgres",
-    "link": "https://github.com/modelcontextprotocol/servers",
-    "installation_notes": "Install using uvx package manager.",
+    "id": "prompts-chat-mcp",
+    "name": "prompts.chat",
+    "description": "Access thousands of AI prompts directly in your AI assistant",
+    "command": "npx -y @fkadev/prompts.chat-mcp@latest",
+    "link": "https://github.com/f/prompts.chat-mcp",
+    "installation_notes": "Install using npx package manager.",
     "is_builtin": false,
     "endorsed": false,
     "environmentVariables": [
       {
-        "name": "POSTGRES_CONNECTION_STRING",
-        "description": "Required environment variable",
-        "required": true
+        "name": "PROMPTS_API_KEY",
+        "description": "API Key to save and list private prompts on prompts.chat",
+        "required": false
       }
     ]
-  },
-  {
-    "id": "puppeteer-mcp",
-    "name": "Puppeteer",
-    "description": "Browser automation and web scraping",
-    "command": "npx -y @puppeteer/mcp-server",
-    "link": "https://github.com/puppeteer/mcp-server",
-    "installation_notes": "Install using npx package manager.",
-    "is_builtin": false,
-    "endorsed": false,
-    "environmentVariables": []
   },
   {
     "id": "reddit-mcp",
     "name": "Reddit",
     "description": "Reddit API integration for posts and comments",
-    "command": "npx -y reddit-mcp",
+    "command": "uvx --from git+https://github.com/adhikasp/mcp-reddit.git mcp-reddit",
     "link": "https://github.com/adhikasp/mcp-reddit",
-    "installation_notes": "Install using npx package manager.",
+    "installation_notes": "Install using uvx.",
     "is_builtin": false,
     "endorsed": false,
-    "environmentVariables": [
+    "environmentVariables": []
+  },
+  {
+    "id": "rendex-mcp",
+    "name": "Rendex",
+    "description": "Capture screenshots, generate PDFs, and render HTML to images via AI agents",
+    "url": "https://mcp.rendex.dev/mcp",
+    "link": "https://github.com/copperline-labs/rendex-mcp",
+    "installation_notes": "This is a remote extension that requires a Rendex API key from https://rendex.dev/dashboard/keys as a Request Header e.g Authorization: Bearer <YOUR_RENDEX_API_KEY>. Free tier includes 500 calls/month, no credit card required.",
+    "is_builtin": false,
+    "endorsed": false,
+    "environmentVariables": [],
+    "headers": [
       {
-        "name": "REDDIT_CLIENT_ID",
-        "description": "Required environment variable",
-        "required": true
-      },
-      {
-        "name": "REDDIT_CLIENT_SECRET",
-        "description": "Required environment variable",
+        "name": "Authorization",
+        "description": "Bearer <YOUR_RENDEX_API_KEY>",
         "required": true
       }
-    ]
+    ],
+    "show_install_command": false,
+    "type": "streamable-http"
   },
   {
     "id": "repomix-mcp",
     "name": "Repomix",
     "description": "Repository analysis and code organization",
-    "command": "npx -y repomix-mcp",
+    "command": "npx -y repomix --mcp",
     "link": "https://github.com/yamadashy/repomix",
     "installation_notes": "Install using npx package manager.",
     "is_builtin": false,
@@ -543,37 +637,14 @@
     "environmentVariables": []
   },
   {
-    "id": "rube-mcp",
-    "name": "Rube",
-    "description": "Connect with 500+ apps like Slack, Gmail, Notion and more through unified integrations",
-    "type": "streamable-http",
-    "url": "https://rube.app/mcp",
-    "link": "https://rube.app",
-    "installation_notes": "Streaming HTTP extension with OAuth browser authentication to your Rube account.",
-    "is_builtin": false,
-    "endorsed": true,
-    "environmentVariables": []
-  },
-  {
     "id": "selenium-mcp",
     "name": "Selenium",
     "description": "Web browser automation and testing",
-    "command": "npx -y selenium-mcp",
+    "command": "npx -y @angiejones/mcp-selenium",
     "link": "https://github.com/angiejones/mcp-selenium",
     "installation_notes": "Install using npx package manager.",
     "is_builtin": false,
     "endorsed": false,
-    "environmentVariables": []
-  },
-  {
-    "id": "speech_mcp",
-    "name": "Speech Interface",
-    "description": "Voice interaction with audio visualization for Goose - enables real-time voice interaction, audio/video transcription, text-to-speech conversion, and multi-speaker audio generation",
-    "command": "uvx -p 3.10.14 speech-mcp@latest",
-    "link": "https://github.com/Kvadratni/speech-mcp",
-    "installation_notes": "Install using uvx package manager. Requires PortAudio to be installed on your system for PyAudio to capture audio from your microphone.",
-    "is_builtin": false,
-    "endorsed": true,
     "environmentVariables": []
   },
   {
@@ -599,12 +670,41 @@
     ]
   },
   {
+    "id": "summon",
+    "name": "Summon",
+    "description": "Load skills and delegate tasks to subagents",
+    "command": "",
+    "link": "https://github.com/aaif-goose/goose/tree/main/crates/goose/src/agents/platform_extensions/summon.rs",
+    "installation_notes": "This is a built-in platform extension that comes with goose. No installation required.",
+    "is_builtin": true,
+    "endorsed": true,
+    "environmentVariables": []
+  },
+  {
+    "id": "supabase",
+    "name": "Supabase",
+    "description": "Connect your Supabase projects to AI assistants. Manage tables, query data, deploy Edge Functions, and interact with your Supabase backend directly from your MCP client.",
+    "type": "streamable-http",
+    "url": "https://mcp.supabase.com/mcp",
+    "link": "https://github.com/supabase-community/supabase-mcp",
+    "installation_notes": "Streamable HTTP extension with OAuth browser authentication to your Supabase account.",
+    "is_builtin": false,
+    "endorsed": true,
+    "environmentVariables": [
+      {
+        "name": "SUPABASE_PERSONAL_ACCESS_TOKEN",
+        "description": "Personal access token (optional; use if not authenticating via browser OAuth)",
+        "required": false
+      }
+    ]
+  },
+  {
     "id": "tavily",
     "name": "Tavily Web Search",
     "description": "Web search capabilities powered by Tavily",
     "command": "npx -y tavily-mcp",
     "link": "https://github.com/tavily-ai/tavily-mcp",
-    "installation_notes": "Install using uvx package manager. Requires Tavily API key.",
+    "installation_notes": "Install using npx package manager. Requires Tavily API key.",
     "is_builtin": false,
     "endorsed": true,
     "environmentVariables": [
@@ -616,25 +716,36 @@
     ]
   },
   {
+    "id": "tom",
+    "name": "Top of Mind",
+    "description": "Inject persistent instructions into goose's working memory every turn",
+    "command": "",
+    "link": "https://github.com/aaif-goose/goose/tree/main/crates/goose/src/agents/platform_extensions/tom.rs",
+    "installation_notes": "This is a built-in platform extension that comes with goose and is enabled by default. Configure via GOOSE_MOIM_MESSAGE_TEXT or GOOSE_MOIM_MESSAGE_FILE environment variables.",
+    "is_builtin": true,
+    "endorsed": true,
+    "environmentVariables": [
+      {
+        "name": "GOOSE_MOIM_MESSAGE_TEXT",
+        "description": "Literal text injected into working memory each turn",
+        "required": false
+      },
+      {
+        "name": "GOOSE_MOIM_MESSAGE_FILE",
+        "description": "Path to a file whose contents are injected (supports ~/)",
+        "required": false
+      }
+    ]
+  },
+  {
     "id": "tutorial-mcp",
     "name": "Tutorial",
     "description": "Built-in tutorial and learning management system",
     "command": "",
-    "link": "https://github.com/tutorial/tutorial-mcp",
-    "installation_notes": "This is a built-in extension that comes with Goose and can be enabled on the Extensions page.",
+    "link": "https://github.com/aaif-goose/goose/tree/main/crates/goose-mcp/src/tutorial",
+    "installation_notes": "This is a built-in extension that comes with goose. No installation required.",
     "is_builtin": true,
     "endorsed": false,
-    "environmentVariables": []
-  },
-  {
-    "id": "vscode",
-    "name": "VSCode",
-    "description": "Provides a VSCode IDE integration for development workflows",
-    "command": "npx vscode-mcp-server",
-    "link": "https://github.com/block/vscode-mcp",
-    "installation_notes": "Install using npx package manager.",
-    "is_builtin": false,
-    "endorsed": true,
     "environmentVariables": []
   },
   {
@@ -643,9 +754,56 @@
     "description": "YouTube video transcript extraction",
     "command": "uvx --from git+https://github.com/jkawamoto/mcp-youtube-transcript mcp-youtube-transcript",
     "link": "https://github.com/jkawamoto/mcp-youtube-transcript",
-    "installation_notes": "Install using uv package manager.",
+    "installation_notes": "Install using uvx package manager.",
     "is_builtin": false,
     "endorsed": false,
     "environmentVariables": []
-  }
+  },
+  {
+    "id": "neighborhood",
+    "name": "Neighborhood",
+    "description": "Discover nearby restaurants, browse menus, and place takeout orders through natural conversation. Sellers are US-based.",
+    "type": "streamable-http",
+    "url": "https://connect.squareup.com/v2/mcp/neighborhood",
+    "link": "",
+    "installation_notes": "No local setup required. This extension connects to a remote service. Use the install button or run the command below.",
+    "is_builtin": false,
+    "endorsed": true,
+    "environmentVariables": []
+  },
+  {
+    "id": "cash-app",
+    "name": "Cash App",
+    "description": "Cash App brings local food ordering into the AI era. Discover nearby sellers, browse menus with calories and allergen info, customize orders, and complete checkout\u2014all conversationally.",
+    "type": "streamable-http",
+    "url": "https://connect.squareup.com/v2/mcp/cash-app",
+    "link": "",
+    "installation_notes": "No local setup required. This extension connects to a remote service. Use the install button or run the command below.",
+    "is_builtin": false,
+    "endorsed": true,
+    "environmentVariables": []
+  },
+  {
+  "id": "scholar-sidekick",
+  "name": "Scholar Sidekick",
+  "description": "Resolve, format, export, and verify academic citations (DOI, PMID, ISBN, arXiv) plus retraction and open-access checks",
+  "command": "npx -y scholar-sidekick-mcp@latest",
+  "link": "https://github.com/mlava/scholar-sidekick-mcp",
+  "installation_notes": "No API key required — works anonymously on a free, rate-limited tier. Optionally set SCHOLAR_API_KEY (a free first-party ssk_ key from https://scholar-sidekick.com/account) for higher limits, or RAPIDAPI_KEY for paid tiers via RapidAPI.",
+  "is_builtin": false,
+  "endorsed": false,
+  "environmentVariables": [
+    {
+      "name": "SCHOLAR_API_KEY",
+      "description": "Optional first-party API key (ssk_) from https://scholar-sidekick.com/account; raises rate limits. Sent as Authorization: Bearer.",
+      "required": false
+    },
+    {
+      "name": "RAPIDAPI_KEY",
+      "description": "Optional RapidAPI key for paid/managed tiers; routes calls through the RapidAPI gateway.",
+      "required": false
+    }
+  ]
+}
+
 ]

@@ -3,8 +3,8 @@ use indoc::formatdoc;
 use rmcp::{
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
     model::{
-        CallToolResult, Content, ErrorCode, ErrorData, Implementation, Role, ServerCapabilities,
-        ServerInfo,
+        Annotations, CallToolResult, ContentBlock, ErrorCode, ErrorData, Implementation,
+        InitializeResult, Role, ServerCapabilities, ServerConfig, TextContent,
     },
     schemars::JsonSchema,
     tool, tool_handler, tool_router, ServerHandler,
@@ -40,7 +40,7 @@ impl TutorialServer {
         let available_tutorials = Self::get_available_tutorials();
 
         let instructions = formatdoc! {r#"
-            Because the tutorial extension is enabled, be aware that the user may be new to using Goose
+            Because the tutorial extension is enabled, be aware that the user may be new to using goose
             or looking for help with specific features. Proactively offer relevant tutorials when appropriate.
 
             Available tutorials:
@@ -100,24 +100,22 @@ impl TutorialServer {
         ))?;
         let content = String::from_utf8_lossy(file.contents()).into_owned();
 
-        Ok(CallToolResult::success(vec![
-            Content::text(content).with_audience(vec![Role::Assistant])
-        ]))
+        Ok(CallToolResult::success(vec![ContentBlock::Text(
+            TextContent::new(content)
+                .with_annotations(Annotations::default().with_audience(vec![Role::Assistant])),
+        )]))
     }
 }
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for TutorialServer {
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo {
-            server_info: Implementation {
-                name: "goose-tutorial".to_string(),
-                version: env!("CARGO_PKG_VERSION").to_owned(),
-            },
-            capabilities: ServerCapabilities::builder().enable_tools().build(),
-            instructions: Some(self.instructions.clone()),
-            ..Default::default()
-        }
+    fn get_info(&self) -> ServerConfig {
+        InitializeResult::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new(
+                "goose-tutorial",
+                env!("CARGO_PKG_VERSION"),
+            ))
+            .with_instructions(self.instructions.clone())
     }
 }
 
@@ -168,13 +166,13 @@ mod tests {
         let call_result = result.unwrap();
         assert!(!call_result.content.is_empty());
 
-        // Check that content has Assistant audience
         let first_content = &call_result.content[0];
-        assert!(first_content.audience().is_some());
-        assert_eq!(first_content.audience().unwrap(), &vec![Role::Assistant]);
-
-        // Check that the content is text
-        assert!(first_content.as_text().is_some());
+        let text_content = first_content.as_text().expect("content should be text");
+        let audience = text_content
+            .annotations
+            .as_ref()
+            .and_then(|annotations| annotations.audience.as_ref());
+        assert_eq!(audience, Some(&vec![Role::Assistant]));
     }
 
     #[tokio::test]
@@ -182,7 +180,7 @@ mod tests {
         let server = TutorialServer::new();
 
         let params = LoadTutorialParams {
-            name: "non-existent-tutorial".to_string(),
+            name: "nonexistent-tutorial".to_string(),
         };
 
         let result = server.load_tutorial(Parameters(params)).await;

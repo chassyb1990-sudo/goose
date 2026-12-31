@@ -1,78 +1,125 @@
-import { app } from 'electron';
-import fs from 'fs';
-import path from 'path';
-
-// Types
-export interface EnvToggles {
-  GOOSE_SERVER__MEMORY: boolean;
-  GOOSE_SERVER__COMPUTER_CONTROLLER: boolean;
-}
-
-export type SchedulingEngine = 'builtin-cron' | 'temporal';
-
-export interface Settings {
-  envToggles: EnvToggles;
-  showMenuBarIcon: boolean;
-  showDockIcon: boolean;
-  schedulingEngine: SchedulingEngine;
-  enableWakelock: boolean;
-}
-
-// Constants
-const SETTINGS_FILE = path.join(app.getPath('userData'), 'settings.json');
-
-const defaultSettings: Settings = {
-  envToggles: {
-    GOOSE_SERVER__MEMORY: false,
-    GOOSE_SERVER__COMPUTER_CONTROLLER: false,
-  },
-  showMenuBarIcon: true,
-  showDockIcon: true,
-  schedulingEngine: 'builtin-cron',
-  enableWakelock: false,
+export type RecentModel = {
+  provider: string;
+  model: string;
 };
 
-// Settings management
-export function loadSettings(): Settings {
-  try {
-    if (fs.existsSync(SETTINGS_FILE)) {
-      const data = fs.readFileSync(SETTINGS_FILE, 'utf8');
-      return JSON.parse(data);
+export interface ExternalBackendConfig {
+  enabled: boolean;
+  url: string;
+  secret: string;
+  certFingerprint?: string;
+  workingDir?: string;
+}
+
+export interface KeyboardShortcuts {
+  focusWindow: string | null;
+  quickLauncher: string | null;
+  newChat: string | null;
+  newChatWindow: string | null;
+  openDirectory: string | null;
+  settings: string | null;
+  find: string | null;
+  findNext: string | null;
+  findPrevious: string | null;
+  alwaysOnTop: string | null;
+  toggleNavigation: string | null;
+}
+
+export type DefaultKeyboardShortcuts = {
+  [K in keyof KeyboardShortcuts]: string;
+};
+
+// prettier-ignore
+export type LanguageSetting =
+  | 'system' | 'en' | 'es' | 'fr' | 'de' | 'it' | 'pt' | 'nl' | 'id' | 'ms' | 'vi'
+  | 'hi' | 'ja' | 'ko' | 'ru' | 'tr' | 'zh-CN' | 'zh-TW';
+
+export type ShowThinking = 'always' | 'collapsed' | 'never';
+
+export interface Settings {
+  // Desktop app settings
+  showMenuBarIcon: boolean;
+  disableAutoDownload: boolean;
+  showDockIcon: boolean;
+  enableWakelock: boolean;
+  enableNotifications: boolean;
+  spellcheckEnabled: boolean;
+  // Key is kept as `externalGoosed` for backward compat with persisted user settings.
+  externalGoosed: ExternalBackendConfig;
+  globalShortcut?: string | null;
+  keyboardShortcuts: KeyboardShortcuts;
+
+  // UI preferences (migrated from localStorage)
+  theme: 'dark' | 'light' | 'aura';
+  useSystemTheme: boolean;
+  language: LanguageSetting;
+  responseStyle: string;
+  showPricing: boolean;
+  seenAnnouncementIds: string[];
+  recentModels: RecentModel[];
+  showThinking: ShowThinking;
+}
+
+export type SettingKey = keyof Settings;
+
+export const defaultKeyboardShortcuts: DefaultKeyboardShortcuts = {
+  focusWindow: 'CommandOrControl+Alt+G',
+  quickLauncher: 'CommandOrControl+Alt+Shift+G',
+  newChat: 'CommandOrControl+T',
+  newChatWindow: 'CommandOrControl+N',
+  openDirectory: 'CommandOrControl+O',
+  settings: 'CommandOrControl+,',
+  find: 'CommandOrControl+F',
+  findNext: 'CommandOrControl+G',
+  findPrevious: 'CommandOrControl+Shift+G',
+  alwaysOnTop: 'CommandOrControl+Shift+T',
+  toggleNavigation: 'CommandOrControl+/',
+};
+
+export const defaultSettings: Settings = {
+  // Desktop app settings
+  showMenuBarIcon: true,
+  disableAutoDownload: false,
+  showDockIcon: true,
+  enableWakelock: false,
+  enableNotifications: true,
+  spellcheckEnabled: true,
+  keyboardShortcuts: defaultKeyboardShortcuts,
+  externalGoosed: {
+    enabled: false,
+    url: '',
+    secret: '',
+  },
+
+  // UI preferences
+  theme: 'light',
+  useSystemTheme: true,
+  language: 'system',
+  responseStyle: 'concise',
+  showPricing: true,
+  seenAnnouncementIds: [],
+  recentModels: [],
+  showThinking: 'collapsed',
+};
+
+export function getKeyboardShortcuts(settings: Settings): KeyboardShortcuts {
+  if (!settings.keyboardShortcuts && settings.globalShortcut !== undefined) {
+    const focusShortcut = settings.globalShortcut;
+    let launcherShortcut: string | null = null;
+
+    if (focusShortcut) {
+      if (focusShortcut.includes('Shift')) {
+        launcherShortcut = focusShortcut;
+      } else {
+        launcherShortcut = focusShortcut.replace(/\+([Gg])$/, '+Shift+$1');
+      }
     }
-  } catch (error) {
-    console.error('Error loading settings:', error);
-  }
-  return defaultSettings;
-}
 
-export function saveSettings(settings: Settings): void {
-  try {
-    fs.writeFileSync(SETTINGS_FILE, JSON.stringify(settings, null, 2));
-  } catch (error) {
-    console.error('Error saving settings:', error);
+    return {
+      ...defaultKeyboardShortcuts,
+      focusWindow: focusShortcut,
+      quickLauncher: launcherShortcut,
+    };
   }
-}
-
-// Environment management
-export function updateEnvironmentVariables(envToggles: EnvToggles): void {
-  if (envToggles.GOOSE_SERVER__MEMORY) {
-    process.env.GOOSE_SERVER__MEMORY = 'true';
-  } else {
-    delete process.env.GOOSE_SERVER__MEMORY;
-  }
-
-  if (envToggles.GOOSE_SERVER__COMPUTER_CONTROLLER) {
-    process.env.GOOSE_SERVER__COMPUTER_CONTROLLER = 'true';
-  } else {
-    delete process.env.GOOSE_SERVER__COMPUTER_CONTROLLER;
-  }
-}
-
-export function updateSchedulingEngineEnvironment(schedulingEngine: SchedulingEngine): void {
-  // Set GOOSE_SCHEDULER_TYPE based on the scheduling engine setting
-  if (schedulingEngine === 'temporal') {
-    process.env.GOOSE_SCHEDULER_TYPE = 'temporal';
-  } else {
-    process.env.GOOSE_SCHEDULER_TYPE = 'legacy';
-  }
+  return { ...defaultKeyboardShortcuts, ...settings.keyboardShortcuts };
 }

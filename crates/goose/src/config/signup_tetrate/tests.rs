@@ -34,15 +34,16 @@ fn test_code_challenge_generation() {
 #[test]
 fn test_auth_url_generation() {
     let flow = PkceAuthFlow::new().unwrap();
-    let auth_url = flow.get_auth_url();
+    let auth_url = flow.get_auth_url(12345);
 
     // Verify URL contains required parameters
     assert!(auth_url.contains("callback="));
     assert!(auth_url.contains("code_challenge="));
     assert!(auth_url.starts_with(TETRATE_AUTH_URL));
 
-    // Verify callback URL is properly encoded
-    assert!(auth_url.contains(&*urlencoding::encode(CALLBACK_URL)));
+    // Verify callback URL contains the dynamic port
+    let expected_callback = format!("{}:{}", CALLBACK_BASE, 12345);
+    assert!(auth_url.contains(&*urlencoding::encode(&expected_callback)));
 }
 
 #[test]
@@ -65,7 +66,8 @@ fn test_configure_tetrate() {
     // Create a test config with temporary paths
     let temp_dir = TempDir::new().unwrap();
     let config_path = temp_dir.path().join("test_config.yaml");
-    let config = Config::new(&config_path, "test_service").unwrap();
+    let secrets_path = temp_dir.path().join("test_secrets.yaml");
+    let config = Config::new_with_file_secrets(&config_path, &secrets_path).unwrap();
 
     // Configure with a test API key
     let test_key = "test-api-key-123".to_string();
@@ -76,12 +78,9 @@ fn test_configure_tetrate() {
         config.get_secret::<String>("TETRATE_API_KEY").unwrap(),
         test_key
     );
-    assert_eq!(
-        config.get_param::<String>("GOOSE_PROVIDER").unwrap(),
-        "tetrate"
-    );
-    assert_eq!(
-        config.get_param::<String>("GOOSE_MODEL").unwrap(),
-        TETRATE_DEFAULT_MODEL.to_string()
-    );
+    assert!(crate::config::provider_is_set_up(&config, "tetrate"));
+    assert!(crate::config::get_provider_entry(&config, "tetrate")
+        .unwrap()
+        .model
+        .is_empty());
 }

@@ -1,19 +1,17 @@
 import React from 'react';
 import {
-  Archive,
   Brain,
   Camera,
   Code2,
+  Delegate,
   Eye,
   FileEdit,
   FilePlus,
   FileText,
-  Globe,
   Monitor,
   Numbers,
   Save,
   Search,
-  Settings,
   Terminal,
   Tool,
 } from '../components/icons/toolcalls';
@@ -42,12 +40,8 @@ export const getToolIcon = (toolName: string): React.ComponentType<ToolIconProps
       return Brain;
 
     // Computer Controller Extension Tools
-    case 'automation_script':
-      return Settings;
     case 'computer_control':
       return Monitor;
-    case 'web_scrape':
-      return Globe;
     case 'screen_capture':
       return Camera;
     case 'pdf_tool':
@@ -56,8 +50,6 @@ export const getToolIcon = (toolName: string): React.ComponentType<ToolIconProps
       return FileText;
     case 'xlsx_tool':
       return Numbers;
-    case 'cache':
-      return Archive;
 
     // File Operations
     case 'search':
@@ -75,9 +67,11 @@ export const getToolIcon = (toolName: string): React.ComponentType<ToolIconProps
     case 'docs_tool':
       return FileText;
 
-    // Special Tools
-    case 'final_output':
-      return Tool; // Could be a checkmark icon if we had one
+    // Delegation Tools
+    case 'delegate':
+      return Delegate;
+    case 'load':
+      return Eye;
 
     // Default fallback for unknown tools
     default:
@@ -109,7 +103,8 @@ export const getExtensionIcon = (extensionName: string): React.ComponentType<Too
  * @returns Extracted tool name (e.g., "text_editor")
  */
 export const extractToolName = (toolCallName: string): string => {
-  return toolCallName.substring(toolCallName.lastIndexOf('__') + 2);
+  const lastIndex = toolCallName.lastIndexOf('__');
+  return lastIndex === -1 ? toolCallName : toolCallName.substring(lastIndex + 2);
 };
 
 /**

@@ -1,5 +1,5 @@
 ---
-title: "Automate Your Complex Workflows with Sub-Recipes in goose"
+title: "Automate Your Complex Workflows with Subrecipes in goose"
 description: Did you know you can call recipes from within other recipes? Learn how to orchestrate multiple AI tasks using goose subrecipes.
 authors: 
     - ian
@@ -7,9 +7,11 @@ authors:
 
 ![goose Subrecipes](goose-subrecipes.png)
 
+> **Update:** This post is preserved for historical reference. The public Recipe Cookbook submission program has ended, and we are no longer accepting new recipe submissions.
+
 Remember when you first learned to cook? You probably started with simple recipes like scrambled eggs or toast. But eventually you wanted to make something more complex, like a full dinner with multiple dishes. That's how subrecipes work in goose: each recipe can run stand-alone for a dedicated task, and a main recipe can orchestrate how they run.
 
-Let's explore [goose subrecipes](/docs/tutorials/sub-recipes-in-parallel) together! You're about to learn know how to orchestrate multiple AI models, coordinate tasks, and build workflows that will turn you into a "head chef" user with goose.
+Let's explore [goose subrecipes](/docs/tutorials/subrecipes-in-parallel) together! You're about to learn know how to orchestrate multiple AI models, coordinate tasks, and build workflows that will turn you into a "head chef" user with goose.
 
 <!--truncate-->
 
@@ -30,8 +32,8 @@ version: 1.0.0
 title: "Complete Project Setup"
 description: "Creates a full project with README, image, and code using specialized models"
 instructions: |
-  You are a project orchestrator. Execute the sub-recipes to create a complete project setup.
-  Each sub-recipe is specialized for its task and uses the optimal model and instructions for that work.
+  You are a project orchestrator. Execute the subrecipes to create a complete project setup.
+  Each subrecipe is specialized for its task and uses the optimal model and instructions for that work.
   
   EXECUTION ORDER: 
   - Run image-creator and code-writer first, in parallel
@@ -377,25 +379,20 @@ Each recipe becomes a reusable component that you can mix and match. Build a lib
 
 Ready to start building your own subrecipe workflows? The kitchen is open, and all the ingredients are waiting for you.
 
-## Share Your Recipes with Us!
+## Recipe Submissions Are Closed
 
-Do you have a recipe you'd like to share with the community? We'd love to feature them in our [Recipe Cookbook](https://block.github.io/goose/recipes/)! 
-**How to contribute:**
-1. [Fork the goose repository](https://github.com/block/goose/fork)
-2. Add your recipe YAML file to the [`documentation/src/pages/recipes/data/recipes/`](https://github.com/block/goose/tree/main/documentation/src/pages/recipes/data/recipes) directory
-3. Create a pull request following our [Recipe Contribution Guide](https://github.com/block/goose/blob/main/CONTRIBUTING_RECIPES.md)
-Browse [existing recipes](https://github.com/block/goose/tree/main/documentation/src/pages/recipes/data/recipes) for inspiration and formatting examples.
+The Recipe Cookbook remains available to browse, but we are no longer accepting new community recipe submissions.
 
 
 <head>
-  <meta property="og:title" content="Automate Your Complex Workflows with Sub-Recipes in goose" />
+  <meta property="og:title" content="Automate Your Complex Workflows with Subrecipes in goose" />
   <meta property="og:type" content="article" />
-  <meta property="og:url" content="https://block.github.io/goose/blog/2025-09-15-subrecipes-in-goose" />
+  <meta property="og:url" content="https://goose-docs.ai/blog/2025-09-15-subrecipes-in-goose" />
   <meta property="og:description" content="Did you know you can call recipes from within other recipes? Learn how to orchestrate multiple AI tasks using goose subrecipes." />
-  <meta property="og:image" content="https://block.github.io/goose/assets/images/goose-subrecipes-1ca4aa4dfeff06727aaaadd9b01141fb.png" />
+  <meta property="og:image" content="https://goose-docs.ai/assets/images/goose-subrecipes-8a009154ceca95aeb34bf22fcc45dcca.png" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta property="twitter:domain" content="block.github.io/goose" />
-  <meta name="twitter:title" content="Automate Your Complex Workflows with Sub-Recipes in goose" />
+  <meta property="twitter:domain" content="goose-docs.ai" />
+  <meta name="twitter:title" content="Automate Your Complex Workflows with Subrecipes in goose" />
   <meta name="twitter:description" content="Did you know you can call recipes from within other recipes? Learn how to orchestrate multiple AI tasks using goose subrecipes." />
-  <meta name="twitter:image" content="https://block.github.io/goose/assets/images/goose-subrecipes-1ca4aa4dfeff06727aaaadd9b01141fb.png" />
+  <meta name="twitter:image" content="https://goose-docs.ai/assets/images/goose-subrecipes-8a009154ceca95aeb34bf22fcc45dcca.png" />
 </head>

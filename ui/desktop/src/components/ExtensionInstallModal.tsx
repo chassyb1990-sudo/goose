@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { IpcRendererEvent } from 'electron';
 import {
   Dialog,
@@ -11,13 +11,103 @@ import {
 import { Button } from './ui/button';
 import { extractExtensionName } from './settings/extensions/utils';
 import { addExtensionFromDeepLink } from './settings/extensions/deeplink';
-import type { ExtensionConfig } from '../api/types.gen';
+import type { ExtensionConfig } from '../types/extensions';
+import { View, ViewOptions } from '../utils/navigationUtils';
+import { useConfig } from './ConfigContext';
+import { toastService } from '../toasts';
+import { errorMessage } from '../utils/conversionUtils';
+import { defineMessages, useIntl } from '../i18n';
 
-type ModalType = 'blocked' | 'untrusted' | 'trusted';
+const i18n = defineMessages({
+  unknownCommand: {
+    id: 'extensionInstallModal.unknownCommand',
+    defaultMessage: 'Unknown Command',
+  },
+  blockedTitle: {
+    id: 'extensionInstallModal.blockedTitle',
+    defaultMessage: 'Extension Installation Blocked',
+  },
+  blockedMessage: {
+    id: 'extensionInstallModal.blockedMessage',
+    defaultMessage:
+      'This extension command is not in the allowed list and its installation is blocked.\n\nExtension: {name}\nCommand: {command}\n\nContact your administrator to request approval for this extension.',
+  },
+  ok: {
+    id: 'extensionInstallModal.ok',
+    defaultMessage: 'OK',
+  },
+  policyErrorTitle: {
+    id: 'extensionInstallModal.policyErrorTitle',
+    defaultMessage: 'Extension Policy Unavailable',
+  },
+  policyErrorMessage: {
+    id: 'extensionInstallModal.policyErrorMessage',
+    defaultMessage:
+      'The extension allowlist policy could not be retrieved. Extension installation is blocked until the policy is available.\n\nContact your administrator to check the GOOSE_ALLOWLIST configuration.',
+  },
+  untrustedTitle: {
+    id: 'extensionInstallModal.untrustedTitle',
+    defaultMessage: 'Install Untrusted Extension?',
+  },
+  untrustedSecurityMessage: {
+    id: 'extensionInstallModal.untrustedSecurityMessage',
+    defaultMessage:
+      'This extension command is not in the allowed list and will be able to access your conversations and provide additional functionality.\n\nInstalling extensions from untrusted sources may pose security risks.',
+  },
+  untrustedMessageWithUrl: {
+    id: 'extensionInstallModal.untrustedMessageWithUrl',
+    defaultMessage:
+      '{securityMessage}\n\nExtension: {name}\nURL: {url}\n\nContact your administrator if you are unsure about this.',
+  },
+  untrustedMessageWithCommand: {
+    id: 'extensionInstallModal.untrustedMessageWithCommand',
+    defaultMessage:
+      '{securityMessage}\n\nExtension: {name}\nCommand: {command}\n\nContact your administrator if you are unsure about this.',
+  },
+  installAnyway: {
+    id: 'extensionInstallModal.installAnyway',
+    defaultMessage: 'Install Anyway',
+  },
+  cancel: {
+    id: 'extensionInstallModal.cancel',
+    defaultMessage: 'Cancel',
+  },
+  trustedTitle: {
+    id: 'extensionInstallModal.trustedTitle',
+    defaultMessage: 'Confirm Extension Installation',
+  },
+  trustedMessage: {
+    id: 'extensionInstallModal.trustedMessage',
+    defaultMessage: 'Are you sure you want to install the {name} extension?\n\nCommand: {command}',
+  },
+  yes: {
+    id: 'extensionInstallModal.yes',
+    defaultMessage: 'Yes',
+  },
+  no: {
+    id: 'extensionInstallModal.no',
+    defaultMessage: 'No',
+  },
+  alreadyInstalledTitle: {
+    id: 'extensionInstallModal.alreadyInstalledTitle',
+    defaultMessage: "Extension ''{name}'' Already Installed",
+  },
+  alreadyInstalledMessage: {
+    id: 'extensionInstallModal.alreadyInstalledMessage',
+    defaultMessage:
+      "''{name}'' extension has already been installed successfully. Start a new chat session to use it.",
+  },
+  installing: {
+    id: 'extensionInstallModal.installing',
+    defaultMessage: 'Installing...',
+  },
+});
+
+type ModalType = 'blocked' | 'untrusted' | 'trusted' | 'policy-error';
 
 interface ExtensionInfo {
   name: string;
-  command?: string;
+  command: string;
   remoteUrl?: string;
   link: string;
 }
@@ -40,12 +130,21 @@ interface ExtensionModalConfig {
 }
 
 interface ExtensionInstallModalProps {
-  addExtension?: (name: string, config: ExtensionConfig, enabled: boolean) => Promise<void>;
+  addExtension: (name: string, config: ExtensionConfig, enabled: boolean) => Promise<void>;
+  setView: (view: View, options?: ViewOptions) => void;
 }
 
 function extractCommand(link: string): string {
   const url = new URL(link);
-  const cmd = url.searchParams.get('cmd') || 'Unknown Command';
+
+  // For remote extensions (SSE or Streaming HTTP), return the URL
+  const remoteUrl = url.searchParams.get('url');
+  if (remoteUrl) {
+    return remoteUrl;
+  }
+
+  // For stdio extensions, return the command
+  const cmd = url.searchParams.get('cmd') || '';
   const args = url.searchParams.getAll('arg').map(decodeURIComponent);
   return `${cmd} ${args.join(' ')}`.trim();
 }
@@ -55,7 +154,16 @@ function extractRemoteUrl(link: string): string | null {
   return url.searchParams.get('url');
 }
 
-export function ExtensionInstallModal({ addExtension }: ExtensionInstallModalProps) {
+export function ExtensionInstallModal({ addExtension, setView }: ExtensionInstallModalProps) {
+  const intl = useIntl();
+  const { getExtensions } = useConfig();
+  const getExtensionsRef = useRef(getExtensions);
+  const processingLinkRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    getExtensionsRef.current = getExtensions;
+  }, [getExtensions]);
+
   const [modalState, setModalState] = useState<ExtensionModalState>({
     isOpen: false,
     modalType: 'trusted',
@@ -80,7 +188,7 @@ export function ExtensionInstallModal({ addExtension }: ExtensionInstallModalPro
 
       const allowedCommands = await window.electron.getAllowedExtensions();
 
-      if (!allowedCommands || allowedCommands.length === 0) {
+      if (allowedCommands === null) {
         return 'trusted';
       }
 
@@ -91,7 +199,7 @@ export function ExtensionInstallModal({ addExtension }: ExtensionInstallModalPro
       return isCommandAllowed ? 'trusted' : 'blocked';
     } catch (error) {
       console.error('Error checking allowlist:', error);
-      return 'trusted';
+      return 'policy-error';
     }
   };
 
@@ -100,80 +208,120 @@ export function ExtensionInstallModal({ addExtension }: ExtensionInstallModalPro
     extensionInfo: ExtensionInfo
   ): ExtensionModalConfig => {
     const { name, command, remoteUrl } = extensionInfo;
+    const displayCommand = command || remoteUrl || intl.formatMessage(i18n.unknownCommand);
 
     switch (modalType) {
       case 'blocked':
         return {
-          title: 'Extension Installation Blocked',
-          message: `\n\nThis extension command is not in the allowed list and its installation is blocked.\n\nExtension: ${name}\nCommand: ${command || remoteUrl}\n\nContact your administrator to request approval for this extension.`,
-          confirmLabel: 'OK',
+          title: intl.formatMessage(i18n.blockedTitle),
+          message:
+            '\n\n' + intl.formatMessage(i18n.blockedMessage, { name, command: displayCommand }),
+          confirmLabel: intl.formatMessage(i18n.ok),
           cancelLabel: '',
           showSingleButton: true,
           isBlocked: true,
         };
 
       case 'untrusted': {
-        const securityMessage = `\n\nThis extension command is not in the allowed list and will be able to access your conversations and provide additional functionality.\n\nInstalling extensions from untrusted sources may pose security risks.`;
+        const securityMessage = '\n\n' + intl.formatMessage(i18n.untrustedSecurityMessage);
+        const message = remoteUrl
+          ? intl.formatMessage(i18n.untrustedMessageWithUrl, {
+              securityMessage,
+              name,
+              url: remoteUrl,
+            })
+          : intl.formatMessage(i18n.untrustedMessageWithCommand, {
+              securityMessage,
+              name,
+              command: displayCommand,
+            });
 
         return {
-          title: 'Install Untrusted Extension?',
-          message: `${securityMessage}\n\nExtension: ${name}\n${remoteUrl ? `URL: ${remoteUrl}` : `Command: ${command}`}\n\nContact your administrator if you are unsure about this.`,
-          confirmLabel: 'Install Anyway',
-          cancelLabel: 'Cancel',
+          title: intl.formatMessage(i18n.untrustedTitle),
+          message,
+          confirmLabel: intl.formatMessage(i18n.installAnyway),
+          cancelLabel: intl.formatMessage(i18n.cancel),
           showSingleButton: false,
           isBlocked: false,
         };
       }
 
+      case 'policy-error':
+        return {
+          title: intl.formatMessage(i18n.policyErrorTitle),
+          message: '\n\n' + intl.formatMessage(i18n.policyErrorMessage),
+          confirmLabel: intl.formatMessage(i18n.ok),
+          cancelLabel: '',
+          showSingleButton: true,
+          isBlocked: true,
+        };
+
       case 'trusted':
       default:
         return {
-          title: 'Confirm Extension Installation',
-          message: `Are you sure you want to install the ${name} extension?\n\nCommand: ${command || remoteUrl}`,
-          confirmLabel: 'Yes',
-          cancelLabel: 'No',
+          title: intl.formatMessage(i18n.trustedTitle),
+          message: intl.formatMessage(i18n.trustedMessage, { name, command: displayCommand }),
+          confirmLabel: intl.formatMessage(i18n.yes),
+          cancelLabel: intl.formatMessage(i18n.no),
           showSingleButton: false,
           isBlocked: false,
         };
     }
   };
 
-  const handleExtensionRequest = useCallback(async (link: string): Promise<void> => {
-    try {
-      console.log(`Processing extension request: ${link}`);
+  const handleExtensionRequest = useCallback(
+    async (link: string): Promise<void> => {
+      if (processingLinkRef.current === link) {
+        return;
+      }
+      processingLinkRef.current = link;
 
-      const command = extractCommand(link);
-      const remoteUrl = extractRemoteUrl(link);
-      const extName = extractExtensionName(link);
+      try {
+        const command = extractCommand(link);
+        const remoteUrl = extractRemoteUrl(link);
+        const extName = extractExtensionName(link);
+        const extensionsList = await getExtensionsRef.current(true);
 
-      const extensionInfo: ExtensionInfo = {
-        name: extName,
-        command: command,
-        remoteUrl: remoteUrl || undefined,
-        link: link,
-      };
+        if (extensionsList?.find((ext) => ext.name === extName)) {
+          toastService.success({
+            title: intl.formatMessage(i18n.alreadyInstalledTitle, { name: extName }),
+            msg: intl.formatMessage(i18n.alreadyInstalledMessage, { name: extName }),
+          });
+          return;
+        }
 
-      const modalType = await determineModalType(command, remoteUrl);
+        const extensionInfo: ExtensionInfo = {
+          name: extName,
+          command: command,
+          remoteUrl: remoteUrl || undefined,
+          link: link,
+        };
 
-      setModalState({
-        isOpen: true,
-        modalType,
-        extensionInfo,
-        isPending: false,
-        error: null,
-      });
+        const modalType = await determineModalType(command, remoteUrl);
 
-      setPendingLink(modalType === 'blocked' ? null : link);
+        setModalState({
+          isOpen: true,
+          modalType,
+          extensionInfo,
+          isPending: false,
+          error: null,
+        });
 
-      window.electron.logInfo(`Extension modal opened: ${modalType} for ${extName}`);
-    } catch (error) {
-      console.error('Error processing extension request:', error);
-      setModalState((prev) => ({
-        ...prev,
-        error: error instanceof Error ? error.message : 'Unknown error',
-      }));
-    }
-  }, []);
+        setPendingLink(modalType === 'blocked' ? null : link);
+
+        window.electron.logInfo(`Extension modal opened: ${modalType} for ${extName}`);
+      } catch (error) {
+        console.error('Error processing extension request:', error);
+        setModalState((prev) => ({
+          ...prev,
+          error: errorMessage(error, 'Unknown error'),
+        }));
+      } finally {
+        processingLinkRef.current = null;
+      }
+    },
+    [intl]
+  );
 
   const dismissModal = useCallback(() => {
     setModalState({
@@ -194,43 +342,30 @@ export function ExtensionInstallModal({ addExtension }: ExtensionInstallModalPro
     setModalState((prev) => ({ ...prev, isPending: true }));
 
     try {
-      console.log(`Confirming installation of extension from: ${pendingLink}`);
-
-      if (addExtension) {
-        await addExtensionFromDeepLink(pendingLink, addExtension, () => {
-          console.log('Extension installation completed, navigating to extensions');
-        });
-      } else {
-        throw new Error('addExtension function not provided to component');
-      }
-
-      // Only dismiss modal after successful installation
+      await addExtensionFromDeepLink(
+        pendingLink,
+        addExtension,
+        (view: string, options?: ViewOptions) => {
+          setView(view as View, options);
+        }
+      );
       dismissModal();
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Installation failed';
-      console.error('Extension installation failed:', error);
-
       setModalState((prev) => ({
         ...prev,
-        error: errorMessage,
+        error: errorMessage(error, 'Installation failed'),
         isPending: false,
       }));
     }
-  }, [pendingLink, dismissModal, addExtension]);
+  }, [pendingLink, dismissModal, addExtension, setView]);
 
   useEffect(() => {
-    console.log('Setting up extension install modal handler');
-
     const handleAddExtension = async (_event: IpcRendererEvent, ...args: unknown[]) => {
       const link = args[0] as string;
       await handleExtensionRequest(link);
     };
 
-    window.electron.on('add-extension', handleAddExtension);
-
-    return () => {
-      window.electron.off('add-extension', handleAddExtension);
-    };
+    return window.electron.on('add-extension', handleAddExtension);
   }, [handleExtensionRequest]);
 
   const getModalConfig = (): ExtensionModalConfig | null => {
@@ -270,7 +405,7 @@ export function ExtensionInstallModal({ addExtension }: ExtensionInstallModalPro
       <DialogContent className="sm:max-w-[500px]">
         <DialogHeader>
           <DialogTitle className={getTitleClassName()}>{config.title}</DialogTitle>
-          <DialogDescription className="whitespace-pre-wrap text-left">
+          <DialogDescription className="text-left whitespace-pre-wrap">
             {config.message}
           </DialogDescription>
         </DialogHeader>
@@ -294,7 +429,7 @@ export function ExtensionInstallModal({ addExtension }: ExtensionInstallModalPro
                 disabled={modalState.isPending}
                 variant={getConfirmButtonVariant()}
               >
-                {modalState.isPending ? 'Installing...' : config.confirmLabel}
+                {modalState.isPending ? intl.formatMessage(i18n.installing) : config.confirmLabel}
               </Button>
             </>
           )}

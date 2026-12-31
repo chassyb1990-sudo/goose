@@ -4,9 +4,19 @@
  * @vitest-environment jsdom
  */
 import React from 'react';
+import { EventEmitter } from 'node:events';
 import { screen, render, waitFor } from '@testing-library/react';
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { AppInner } from './App';
+import { AppInner, PairRouteWrapper, resolveSessionInitialMessage } from './App';
+import { IntlTestWrapper } from './i18n/test-utils';
+import { FeaturesProvider } from './contexts/FeaturesContext';
+import { reconnectAcpAfterSystemResume } from './acp/acpConnection';
+import { createSession } from './sessions';
+import { RecipeParameterScopesUnsupportedError } from './acp/errors';
+import { acpChatSessionActions, acpChatSessionStore } from './acp/chatSessionStore';
+import type { Session } from './types/session';
+
+const mockToastError = vi.hoisted(() => vi.fn());
 
 // Set up globals for jsdom
 Object.defineProperty(window, 'location', {
@@ -28,50 +38,41 @@ Object.defineProperty(window, 'history', {
   writable: true,
 });
 
-// Mock dependencies
-vi.mock('./utils/providerUtils', () => ({
-  initializeSystem: vi.fn().mockResolvedValue(undefined),
-}));
-
 vi.mock('./utils/costDatabase', () => ({
   initializeCostDatabase: vi.fn().mockResolvedValue(undefined),
 }));
 
-vi.mock('./api/sdk.gen', () => {
-  const test_chat = {
-    data: {
-      session_id: 'test',
-      messages: [],
-      metadata: {
-        description: '',
-      },
-    },
-  };
+vi.mock('./acp/sessions', () => ({
+  acpListSessions: vi.fn().mockResolvedValue({ sessions: [], nextCursor: null }),
+  acpDeleteSession: vi.fn().mockResolvedValue(undefined),
+}));
 
-  return {
-    initConfig: vi.fn().mockResolvedValue(undefined),
-    readAllConfig: vi.fn().mockResolvedValue(undefined),
-    backupConfig: vi.fn().mockResolvedValue(undefined),
-    recoverConfig: vi.fn().mockResolvedValue(undefined),
-    validateConfig: vi.fn().mockResolvedValue(undefined),
-    startAgent: vi.fn().mockResolvedValue(test_chat),
-    resumeAgent: vi.fn().mockResolvedValue(test_chat),
-  };
-});
-
-vi.mock('./sessions', () => ({
+vi.mock('./sessions', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./sessions')>()),
   fetchSessionDetails: vi
     .fn()
     .mockResolvedValue({ sessionId: 'test', messages: [], metadata: { description: '' } }),
   generateSessionId: vi.fn(),
+  createSession: vi.fn(),
 }));
 
-vi.mock('./utils/openRouterSetup', () => ({
-  startOpenRouterSetup: vi.fn().mockResolvedValue({ success: false, message: 'Test' }),
+vi.mock('./acp/capabilities', () => ({
+  getAcpFeatureCapabilities: vi.fn().mockResolvedValue({ localInference: true }),
 }));
 
-vi.mock('./utils/ollamaDetection', () => ({
-  checkOllamaStatus: vi.fn().mockResolvedValue({ isRunning: false }),
+vi.mock('./acp/acpConnection', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./acp/acpConnection')>()),
+  reconnectAcpAfterSystemResume: vi.fn(),
+}));
+
+// Mock the ACP providers module used by OnboardingGuard so it doesn't try to
+// open a real ACP client connection during tests. Returning null defaults
+// keeps the app in the "brand new" (no provider configured) onboarding state.
+vi.mock('./acp/providers', () => ({
+  acpReadDefaults: vi.fn().mockResolvedValue({ providerId: null, modelId: null }),
+  acpSaveDefaults: vi.fn().mockResolvedValue(undefined),
+  acpListProviderDetails: vi.fn().mockResolvedValue([]),
+  acpListCatalogProviderDetails: vi.fn().mockResolvedValue([]),
 }));
 
 // Mock the ConfigContext module
@@ -92,25 +93,14 @@ vi.mock('./components/ErrorBoundary', () => ({
   ErrorUI: ({ error }: { error: Error }) => <div>Error: {error.message}</div>,
 }));
 
-// Mock ProviderGuard to show the welcome screen when no provider is configured
-vi.mock('./components/ProviderGuard', () => ({
-  default: ({ children }: { children: React.ReactNode }) => {
-    // In a real app, ProviderGuard would check for provider and show welcome screen
-    // For this test, we'll simulate that behavior
-    const hasProvider = window.electron?.getConfig()?.GOOSE_DEFAULT_PROVIDER;
-    if (!hasProvider) {
-      return <div>Welcome to Goose!</div>;
-    }
-    return <>{children}</>;
-  },
-}));
-
 vi.mock('./components/ModelAndProviderContext', () => ({
   ModelAndProviderProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   useModelAndProvider: () => ({
     provider: null,
     model: null,
     getCurrentModelAndProvider: vi.fn(),
+    getFallbackModelAndProvider: vi.fn().mockResolvedValue({ provider: '', model: '' }),
+    refreshCurrentModelAndProvider: vi.fn().mockResolvedValue(undefined),
     setCurrentModelAndProvider: vi.fn(),
   }),
 }));
@@ -120,29 +110,19 @@ vi.mock('./contexts/ChatContext', () => ({
   useChatContext: () => ({
     chat: {
       id: 'test-id',
-      title: 'Test Chat',
+      name: 'Test Chat',
       messages: [],
-      messageHistoryIndex: 0,
-      recipeConfig: null,
+      recipe: null,
     },
     setChat: vi.fn(),
     setPairChat: vi.fn(), // Keep this from HEAD
     resetChat: vi.fn(),
     hasActiveSession: false,
-    setRecipeConfig: vi.fn(),
-    clearRecipeConfig: vi.fn(),
-    setRecipeParameters: vi.fn(),
-    clearRecipeParameters: vi.fn(),
-    draft: '',
-    setDraft: vi.fn(),
-    clearDraft: vi.fn(),
+    setRecipe: vi.fn(),
+    clearRecipe: vi.fn(),
     contextKey: 'hub',
   }),
   DEFAULT_CHAT_TITLE: 'New Chat', // Keep this from HEAD
-}));
-
-vi.mock('./contexts/DraftContext', () => ({
-  DraftProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
 
 vi.mock('./components/ui/ConfirmationModal', () => ({
@@ -151,6 +131,9 @@ vi.mock('./components/ui/ConfirmationModal', () => ({
 
 vi.mock('react-toastify', () => ({
   ToastContainer: () => null,
+  toast: {
+    error: mockToastError,
+  },
 }));
 
 vi.mock('./components/GoosehintsModal', () => ({
@@ -163,16 +146,18 @@ vi.mock('./components/AnnouncementModal', () => ({
 
 // Create mocks that we can track and configure per test
 const mockNavigate = vi.fn();
+const mockUseNavigate = vi.fn(() => mockNavigate);
 const mockSearchParams = new URLSearchParams();
 const mockSetSearchParams = vi.fn();
+let mockLocation = { state: null, pathname: '/', search: '' };
 
-// Mock react-router-dom to avoid HashRouter issues in tests
-vi.mock('react-router-dom', () => ({
+// Mock react-router to avoid HashRouter issues in tests
+vi.mock('react-router', () => ({
   HashRouter: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   Routes: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   Route: ({ element }: { element: React.ReactNode }) => element,
-  useNavigate: () => mockNavigate,
-  useLocation: () => ({ state: null, pathname: '/' }),
+  useNavigate: () => mockUseNavigate(),
+  useLocation: () => mockLocation,
   useSearchParams: () => [mockSearchParams, mockSetSearchParams],
   Outlet: () => null,
 }));
@@ -184,17 +169,19 @@ const mockElectron = {
     GOOSE_WORKING_DIR: '/test/dir',
   }),
   logInfo: vi.fn(),
-  on: vi.fn(),
-  off: vi.fn(),
+  on: vi.fn<typeof window.electron.on>(() => () => {}),
+  onStartRecipe: vi.fn(() => () => {}),
   reactReady: vi.fn(),
-  getAllowedExtensions: vi.fn().mockResolvedValue([]),
+  getAllowedExtensions: vi.fn().mockResolvedValue(null),
   platform: 'darwin',
   createChatWindow: vi.fn(),
+  getSetting: vi.fn().mockResolvedValue(null),
+  setSetting: vi.fn().mockResolvedValue(undefined),
 };
 
 // Mock appConfig
 const mockAppConfig = {
-  get: vi.fn((key: string) => {
+  get: vi.fn((key: string): string | null => {
     if (key === 'GOOSE_WORKING_DIR') return '/test/dir';
     return null;
   }),
@@ -219,11 +206,26 @@ Object.defineProperty(window, 'matchMedia', {
   })),
 });
 
+function AppInnerTestWrapper({ children }: { children: React.ReactNode }) {
+  return (
+    <IntlTestWrapper>
+      <FeaturesProvider>{children}</FeaturesProvider>
+    </IntlTestWrapper>
+  );
+}
+
 describe('App Component - Brand New State', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockNavigate.mockClear();
+    mockElectron.on.mockReset();
+    mockUseNavigate.mockReturnValue(mockNavigate);
     mockSetSearchParams.mockClear();
+    mockLocation.pathname = '/';
+    mockLocation.search = '';
+    mockAppConfig.get.mockImplementation((key: string): string | null => {
+      if (key === 'GOOSE_WORKING_DIR') return '/test/dir';
+      return null;
+    });
 
     // Reset search params
     mockSearchParams.forEach((_, key) => {
@@ -233,12 +235,12 @@ describe('App Component - Brand New State', () => {
     window.location.hash = '';
     window.location.search = '';
     window.location.pathname = '/';
-    window.sessionStorage.clear();
-    window.localStorage.clear();
   });
 
   afterEach(() => {
     vi.clearAllMocks();
+    acpChatSessionActions.deleteSnapshot('website');
+    acpChatSessionActions.deleteSnapshot('payments');
   });
 
   it('should redirect to "/" when app is brand new (no provider configured)', async () => {
@@ -249,7 +251,7 @@ describe('App Component - Brand New State', () => {
       GOOSE_ALLOWLIST_WARNING: false,
     });
 
-    render(<AppInner />);
+    render(<AppInner />, { wrapper: AppInnerTestWrapper });
 
     // Wait for initialization
     await waitFor(() => {
@@ -272,17 +274,17 @@ describe('App Component - Brand New State', () => {
     // Set up search params to simulate view=settings deep link
     mockSearchParams.set('view', 'settings');
 
-    render(<AppInner />);
+    render(<AppInner />, { wrapper: AppInnerTestWrapper });
 
     // Wait for initialization
     await waitFor(() => {
       expect(mockElectron.reactReady).toHaveBeenCalled();
     });
 
-    expect(screen.getByText(/^Select an AI model provider/)).toBeInTheDocument();
+    expect(screen.getByText(/^Welcome to goose/)).toBeInTheDocument();
   });
 
-  it('should not redirect to /welcome when provider is configured', async () => {
+  it('should not redirect when provider is configured', async () => {
     // Mock provider configured
     mockElectron.getConfig.mockReturnValue({
       GOOSE_DEFAULT_PROVIDER: 'openai',
@@ -290,7 +292,7 @@ describe('App Component - Brand New State', () => {
       GOOSE_ALLOWLIST_WARNING: false,
     });
 
-    render(<AppInner />);
+    render(<AppInner />, { wrapper: AppInnerTestWrapper });
 
     // Wait for initialization
     await waitFor(() => {
@@ -301,26 +303,140 @@ describe('App Component - Brand New State', () => {
     expect(mockNavigate).not.toHaveBeenCalled();
   });
 
-  it('should handle config recovery gracefully', async () => {
-    // Mock config error that triggers recovery
-    const { readAllConfig, recoverConfig } = await import('./api/sdk.gen');
-    console.log(recoverConfig);
-    vi.mocked(readAllConfig).mockRejectedValueOnce(new Error('Config read error'));
+  it('shows the scoped-parameter incompatibility before returning home', async () => {
+    mockAppConfig.get.mockImplementation((key: string): string | null => {
+      if (key === 'GOOSE_WORKING_DIR') return '/test/dir';
+      if (key === 'recipeDeeplink') return 'goose://recipe?url=example';
+      return null;
+    });
+    vi.mocked(createSession).mockRejectedValueOnce(new RecipeParameterScopesUnsupportedError());
 
+    render(<PairRouteWrapper activeSessions={[]} setActiveSessions={vi.fn()} />, {
+      wrapper: AppInnerTestWrapper,
+    });
+
+    await waitFor(() => {
+      expect(mockToastError).toHaveBeenCalledWith(
+        'The connected Goose server does not support securely scoped deeplink recipe parameters. Update the server and try again.'
+      );
+    });
+    expect(mockNavigate).toHaveBeenCalledWith('/');
+  });
+
+  it('should navigate home when the main process emits new-chat', async () => {
+    mockLocation.pathname = '/sessions';
     mockElectron.getConfig.mockReturnValue({
-      GOOSE_DEFAULT_PROVIDER: null,
-      GOOSE_DEFAULT_MODEL: null,
+      GOOSE_DEFAULT_PROVIDER: 'openai',
+      GOOSE_DEFAULT_MODEL: 'gpt-4',
       GOOSE_ALLOWLIST_WARNING: false,
     });
 
-    render(<AppInner />);
+    render(<AppInner />, { wrapper: AppInnerTestWrapper });
 
-    // Wait for initialization and recovery
     await waitFor(() => {
       expect(mockElectron.reactReady).toHaveBeenCalled();
     });
 
-    // App should still initialize without any navigation calls
-    expect(mockNavigate).not.toHaveBeenCalled();
+    const newChatHandler = mockElectron.on.mock.calls.find(
+      ([channel]) => channel === 'new-chat'
+    )?.[1];
+    expect(newChatHandler).toBeDefined();
+
+    newChatHandler?.({} as any);
+
+    expect(mockNavigate).toHaveBeenCalledWith('/', { state: { workingDir: undefined } });
+  });
+
+  it('keeps menu listeners stable across navigation and uses the current session for New Chat', async () => {
+    const ipc = new EventEmitter();
+    mockElectron.on.mockImplementation((channel, listener) => {
+      ipc.on(channel, listener);
+      return () => {
+        ipc.removeListener(channel, listener);
+      };
+    });
+    mockLocation.pathname = '/pair';
+    mockLocation.search = '?resumeSessionId=website';
+    acpChatSessionActions.setSessionMetadata('website', {
+      id: 'website',
+      working_dir: '/projects/website',
+    } as Session);
+    acpChatSessionActions.setSessionMetadata('payments', {
+      id: 'payments',
+      working_dir: '/projects/payments',
+    } as Session);
+
+    const { rerender, unmount } = render(<AppInner />, { wrapper: AppInnerTestWrapper });
+
+    await waitFor(() => expect(mockElectron.reactReady).toHaveBeenCalled());
+
+    for (let i = 0; i < 5; i++) {
+      for (const pathname of ['/recipes', '/settings', '/']) {
+        mockLocation = { state: null, pathname, search: '' };
+        mockUseNavigate.mockReturnValue(vi.fn());
+        rerender(<AppInner />);
+      }
+    }
+
+    const navigate = vi.fn();
+    mockUseNavigate.mockReturnValue(navigate);
+    mockLocation = { state: null, pathname: '/pair', search: '?resumeSessionId=payments' };
+    rerender(<AppInner />);
+    acpChatSessionActions.setSessionMetadata('payments', {
+      id: 'payments',
+      working_dir: '/projects/payments/frontend',
+    } as Session);
+
+    for (const channel of ['new-chat', 'set-view', 'set-initial-message']) {
+      expect(ipc.listenerCount(channel)).toBe(1);
+      expect(mockElectron.on.mock.calls.filter(([name]) => name === channel)).toHaveLength(1);
+    }
+
+    ipc.emit('new-chat', {});
+    expect(navigate).toHaveBeenCalledExactlyOnceWith('/', {
+      state: { workingDir: '/projects/payments/frontend' },
+    });
+    expect(acpChatSessionStore.getSnapshot('website')?.session?.working_dir).toBe(
+      '/projects/website'
+    );
+
+    ipc.emit('set-view', {}, 'settings', 'extensions');
+    expect(navigate).toHaveBeenLastCalledWith('/settings?section=extensions');
+
+    unmount();
+    expect(ipc.eventNames()).toEqual([]);
+  });
+
+  it('should reconnect ACP when the main process emits system-resume', async () => {
+    render(<AppInner />, { wrapper: AppInnerTestWrapper });
+
+    await waitFor(() => {
+      expect(mockElectron.reactReady).toHaveBeenCalled();
+    });
+
+    const systemResumeHandler = mockElectron.on.mock.calls.find(
+      ([channel]) => channel === 'system-resume'
+    )?.[1];
+    expect(systemResumeHandler).toBeDefined();
+
+    systemResumeHandler?.({} as any);
+
+    expect(reconnectAcpAfterSystemResume).toHaveBeenCalledOnce();
+  });
+
+  it('should seed recipe sessions with the recipe prompt when no initial message is provided', () => {
+    expect(
+      resolveSessionInitialMessage(
+        {
+          recipe: {
+            prompt: 'Write a release note for the latest change',
+          },
+        },
+        undefined
+      )
+    ).toEqual({
+      msg: 'Write a release note for the latest change',
+      images: [],
+    });
   });
 });

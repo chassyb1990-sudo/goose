@@ -2,9 +2,11 @@ const { FusesPlugin } = require('@electron-forge/plugin-fuses');
 const { FuseV1Options, FuseVersion } = require('@electron/fuses');
 const { resolve } = require('path');
 
+const isLinuxVulkanBuild = process.env.GOOSE_DESKTOP_LINUX_VARIANT === 'vulkan';
+
 let cfg = {
   asar: true,
-  extraResource: ['src/bin', 'src/images'],
+  extraResource: ['src/bin', 'src/images', 'src/app-update.yml'],
   icon: 'src/images/icon',
   // Windows specific configuration
   win32: {
@@ -26,25 +28,53 @@ let cfg = {
     // Document types for drag-and-drop support onto dock icon
     CFBundleDocumentTypes: [
       {
-        CFBundleTypeName: "Folders",
-        CFBundleTypeRole: "Viewer",
-        LSHandlerRank: "Alternate",
-        LSItemContentTypes: ["public.directory", "public.folder"]
-      }
-    ]
+        CFBundleTypeName: 'Folders',
+        CFBundleTypeRole: 'Viewer',
+        LSHandlerRank: 'Alternate',
+        LSItemContentTypes: ['public.directory', 'public.folder'],
+      },
+    ],
+    // Usage descriptions for macOS TCC (Transparency, Consent, and Control)
+    NSMicrophoneUsageDescription:
+      'Goose needs access to your microphone for voice dictation.',
+    NSAppleEventsUsageDescription:
+      'Goose needs access to send Apple Events to control other apps on your behalf.',
   },
 };
+
+// macOS code signing and notarization via Electron Forge
+// Activated when APPLE_TEAM_ID is set (CI signing builds)
+if (process.env.APPLE_TEAM_ID) {
+  cfg.osxSign = {
+    keychain: process.env.KEYCHAIN_PATH || undefined,
+    entitlements: 'entitlements.plist',
+    'entitlements-inherit': 'entitlements.plist',
+  };
+  cfg.osxNotarize = {
+    appleId: process.env.APPLE_ID,
+    appleIdPassword: process.env.APPLE_ID_PASSWORD,
+    teamId: process.env.APPLE_TEAM_ID,
+  };
+}
 
 module.exports = {
   packagerConfig: cfg,
   rebuildConfig: {},
+  hooks: {
+    // Workaround for electron/forge#4444 (q leaves Electron running); remove once Forge releases #4437.
+    postStart: async (_forgeConfig, appProcess) => {
+      const forwardSigint = () => appProcess.kill('SIGINT');
+      process.prependListener('SIGINT', forwardSigint);
+      appProcess.once('exit', () => process.off('SIGINT', forwardSigint));
+    },
+  },
   publishers: [
     {
       name: '@electron-forge/publisher-github',
       config: {
         repository: {
-          owner: 'block',
-          name: 'goose',
+          owner: process.env.GITHUB_OWNER || 'aaif-goose',
+          name: process.env.GITHUB_REPO || 'goose',
         },
         prerelease: false,
         draft: true,
@@ -67,13 +97,15 @@ module.exports = {
       config: {
         name: 'Goose',
         bin: 'Goose',
-        maintainer: 'Block, Inc.',
-        homepage: 'https://block.github.io/goose/',
+        maintainer: 'AAIF (Agentic AI Foundation)',
+        homepage: 'https://goose-docs.ai/',
         categories: ['Development'],
-        mimeType: ['x-scheme-handler/goose'],
+        desktopTemplate: './forge.deb.desktop',
         options: {
-          icon: 'src/images/icon.png'
-        }
+          icon: 'src/images/icon.png',
+          prefix: '/opt',
+          ...(isLinuxVulkanBuild ? { depends: ['libvulkan1'] } : {}),
+        },
       },
     },
     {
@@ -81,12 +113,69 @@ module.exports = {
       config: {
         name: 'Goose',
         bin: 'Goose',
-        maintainer: 'Block, Inc.',
-        homepage: 'https://block.github.io/goose/',
+        maintainer: 'AAIF (Agentic AI Foundation)',
+        homepage: 'https://goose-docs.ai/',
         categories: ['Development'],
+        desktopTemplate: './forge.rpm.desktop',
         options: {
-          icon: 'src/images/icon.png'
-        }
+          icon: 'src/images/icon.png',
+          prefix: '/opt',
+          ...(isLinuxVulkanBuild ? { requires: ['vulkan-loader'] } : {}),
+        },
+      },
+    },
+    {
+      name: '@electron-forge/maker-flatpak',
+      config: {
+        options: {
+          id: 'io.github.block.Goose', // NOTE: kept for backwards compat with existing installs
+          categories: ['Development'],
+          mimeType: ['x-scheme-handler/goose'],
+          icon: {
+            scalable: 'src/images/icon.svg',
+            '512x512': 'src/images/icon-512.png',
+          },
+          homepage: 'https://goose-docs.ai/',
+          runtimeVersion: '25.08',
+          baseVersion: '25.08',
+          bin: 'Goose',
+          modules: [
+            {
+              name: 'libbz2-shim',
+              buildsystem: 'simple',
+              'build-commands': [
+                // Create the lib directory in the app bundle
+                'mkdir -p /app/lib',
+                // Point to the actual library in the 25.08 runtime
+                // We use a wildcard to handle multi-arch paths (x86_64-linux-gnu, etc)
+                'ln -s $(find /usr/lib -name "libbz2.so.1" | head -n 1) /app/lib/libbz2.so.1.0',
+              ],
+            },
+            {
+              name: 'git',
+              buildsystem: 'simple',
+              'build-commands': [
+                'mkdir -p /app/bin /app/libexec/git-core',
+                'cp /usr/bin/git /app/bin/git',
+                'cp /usr/libexec/git-core/git-remote-https /app/libexec/git-core/git-remote-https 2>/dev/null || true',
+              ],
+            },
+          ],
+          finishArgs: [
+            '--share=ipc',
+            '--socket=x11',
+            '--socket=wayland',
+            '--device=dri',
+            '--share=network',
+            '--filesystem=home',
+            '--talk-name=org.freedesktop.Notifications',
+            '--socket=session-bus',
+            '--socket=system-bus',
+            // This ensures the app looks in our shim folder first
+            '--env=LD_LIBRARY_PATH=/app/lib',
+            '--env=GIT_EXEC_PATH=/app/libexec/git-core',
+          ],
+        },
       },
     },
   ],

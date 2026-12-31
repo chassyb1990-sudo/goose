@@ -1,12 +1,10 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState } from 'react';
 import { all_goose_modes, ModeSelectionItem } from './ModeSelectionItem';
 import { useConfig } from '../../ConfigContext';
-import { ConversationLimitsDropdown } from './ConversationLimitsDropdown';
 
 export const ModeSection = () => {
   const [currentMode, setCurrentMode] = useState('auto');
-  const [maxTurns, setMaxTurns] = useState<number>(1000);
-  const { read, upsert } = useConfig();
+  const { config, upsert } = useConfig();
 
   const handleModeChange = async (newMode: string) => {
     try {
@@ -14,49 +12,19 @@ export const ModeSection = () => {
       setCurrentMode(newMode);
     } catch (error) {
       console.error('Error updating goose mode:', error);
-      throw new Error(`Failed to store new goose mode: ${newMode}`);
-    }
-  };
-
-  const fetchCurrentMode = useCallback(async () => {
-    try {
-      const mode = (await read('GOOSE_MODE', false)) as string;
-      if (mode) {
-        setCurrentMode(mode);
-      }
-    } catch (error) {
-      console.error('Error fetching current mode:', error);
-    }
-  }, [read]);
-
-  const fetchMaxTurns = useCallback(async () => {
-    try {
-      const turns = (await read('GOOSE_MAX_TURNS', false)) as number;
-      if (turns) {
-        setMaxTurns(turns);
-      }
-    } catch (error) {
-      console.error('Error fetching max turns:', error);
-    }
-  }, [read]);
-
-  const handleMaxTurnsChange = async (value: number) => {
-    try {
-      await upsert('GOOSE_MAX_TURNS', value, false);
-      setMaxTurns(value);
-    } catch (error) {
-      console.error('Error updating max turns:', error);
+      throw new Error(`Failed to store new goose mode: ${newMode}`, { cause: error });
     }
   };
 
   useEffect(() => {
-    fetchCurrentMode();
-    fetchMaxTurns();
-  }, [fetchCurrentMode, fetchMaxTurns]);
+    const mode = config.GOOSE_MODE as string | undefined;
+    if (mode) {
+      setCurrentMode(mode);
+    }
+  }, [config.GOOSE_MODE]);
 
   return (
     <div className="space-y-1">
-      {/* Mode Selection */}
       {all_goose_modes.map((mode) => (
         <ModeSelectionItem
           key={mode.key}
@@ -67,12 +35,6 @@ export const ModeSection = () => {
           handleModeChange={handleModeChange}
         />
       ))}
-
-      {/* Conversation Limits Dropdown */}
-      <ConversationLimitsDropdown
-        maxTurns={maxTurns}
-        onMaxTurnsChange={handleMaxTurnsChange}
-      />
     </div>
   );
 };

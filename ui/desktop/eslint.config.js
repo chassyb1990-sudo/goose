@@ -54,6 +54,9 @@ module.exports = [
         __dirname: 'readonly',
         require: 'readonly',
         module: 'readonly',
+        Buffer: 'readonly',
+        TextDecoder: 'readonly',
+        TextEncoder: 'readonly',
         // Browser globals
         window: 'readonly',
         document: 'readonly',
@@ -66,12 +69,19 @@ module.exports = [
         setInterval: 'readonly',
         clearTimeout: 'readonly',
         CustomEvent: 'readonly',
+        EventTarget: 'readonly',
+        Element: 'readonly',
         HTMLElement: 'readonly',
+        HTMLAudioElement: 'readonly',
         HTMLInputElement: 'readonly',
+        HTMLSelectElement: 'readonly',
         HTMLTextAreaElement: 'readonly',
         HTMLButtonElement: 'readonly',
         HTMLDivElement: 'readonly',
         HTMLCanvasElement: 'readonly',
+        HTMLIFrameElement: 'readonly',
+        MessageEvent: 'readonly',
+        StorageEvent: 'readonly',
         File: 'readonly',
         FileList: 'readonly',
         FileReader: 'readonly',
@@ -80,11 +90,16 @@ module.exports = [
         URLSearchParams: 'readonly',
         Response: 'readonly',
         ReadableStream: 'readonly',
+        ReadableStreamDefaultController: 'readonly',
+        WritableStream: 'readonly',
         AbortController: 'readonly',
+        AbortSignal: 'readonly',
         RequestCredentials: 'readonly',
         HeadersInit: 'readonly',
         KeyboardEvent: 'readonly',
         MouseEvent: 'readonly', // Add MouseEvent
+        WheelEvent: 'readonly',
+        Event: 'readonly', // Add Event
         Node: 'readonly', // Add Node
         React: 'readonly',
         handleAction: 'readonly',
@@ -98,6 +113,17 @@ module.exports = [
         AnalyserNode: 'readonly',
         MediaRecorder: 'readonly',
         MediaStream: 'readonly',
+        RTCDataChannel: 'readonly',
+        RTCDataChannelState: 'readonly',
+        RTCIceGatheringState: 'readonly',
+        RTCPeerConnection: 'readonly',
+        RTCPeerConnectionState: 'readonly',
+        RTCSessionDescriptionInit: 'readonly',
+        RTCTrackEvent: 'readonly',
+        AudioWorkletNode: 'readonly',
+        DOMException: 'readonly',
+        MediaDeviceInfo: 'readonly',
+        MediaTrackConstraints: 'readonly',
         Blob: 'readonly',
         FormData: 'readonly',
       },
@@ -115,7 +141,6 @@ module.exports = [
     rules: {
       ...tsPlugin.configs.recommended.rules,
       ...reactPlugin.configs.recommended.rules,
-      ...reactHooksPlugin.configs.recommended.rules,
       // Customize rules
       'react/react-in-jsx-scope': 'off',
       'react/prop-types': 'off', // We use TypeScript for prop validation
@@ -134,11 +159,17 @@ module.exports = [
       '@typescript-eslint/no-var-requires': 'warn', // Downgrade to warning for Electron main process
       'no-undef': 'error',
       'no-useless-catch': 'warn',
+      'no-restricted-imports': ['error', {
+        paths: [
+          { name: 'dotenv', message: 'Do not load .env files in the desktop app.' },
+          { name: 'dotenv/config', message: 'Do not load .env files in the desktop app.' },
+        ],
+      }],
       'custom/no-window-location-href': 'error'
     },
     settings: {
       react: {
-        version: 'detect',
+        version: '19.3',
       },
     },
   },

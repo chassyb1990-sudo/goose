@@ -1,5 +1,5 @@
 ##############################################################################
-# Goose CLI Install Script for Windows PowerShell
+# goose CLI Install Script for Windows PowerShell
 #
 # This script downloads the latest stable 'goose' CLI binary from GitHub releases
 # and installs it to your system.
@@ -8,14 +8,15 @@
 # Supported Architectures: x86_64
 #
 # Usage:
-#   Invoke-WebRequest -Uri "https://github.com/block/goose/releases/download/stable/download_cli.ps1" -OutFile "download_cli.ps1"; .\download_cli.ps1
+#   Invoke-WebRequest -Uri "https://github.com/aaif-goose/goose/releases/download/stable/download_cli.ps1" -OutFile "download_cli.ps1"; .\download_cli.ps1
 #   Or simply: .\download_cli.ps1
 #
 # Environment variables:
-#   $env:GOOSE_BIN_DIR  - Directory to which Goose will be installed (default: $env:USERPROFILE\.local\bin)
+#   $env:GOOSE_BIN_DIR  - Directory to which goose will be installed (default: $env:USERPROFILE\.local\bin)
 #   $env:GOOSE_VERSION  - Optional: specific version to install (e.g., "v1.0.25"). Can be in the format vX.Y.Z, vX.Y.Z-suffix, or X.Y.Z
 #   $env:GOOSE_PROVIDER - Optional: provider for goose
 #   $env:GOOSE_MODEL    - Optional: model for goose
+#   $env:GOOSE_WINDOWS_VARIANT - Optional: Windows package variant to install ("standard" or "cuda")
 #   $env:CANARY         - Optional: if set to "true", downloads from canary release instead of stable
 #   $env:CONFIGURE      - Optional: if set to "false", disables running goose configure interactively
 ##############################################################################
@@ -24,7 +25,7 @@
 $ErrorActionPreference = "Stop"
 
 # --- 1) Variables ---
-$REPO = "block/goose"
+$REPO = "aaif-goose/goose"
 $OUT_FILE = "goose.exe"
 
 # Set default bin directory if not specified
@@ -35,6 +36,7 @@ if (-not $env:GOOSE_BIN_DIR) {
 # Determine release type
 $RELEASE = if ($env:CANARY -eq "true") { "true" } else { "false" }
 $CONFIGURE = if ($env:CONFIGURE -eq "false") { "false" } else { "true" }
+$WINDOWS_VARIANT = if ($env:GOOSE_WINDOWS_VARIANT) { $env:GOOSE_WINDOWS_VARIANT.ToLowerInvariant() } else { "standard" }
 
 # Determine release tag
 if ($env:GOOSE_VERSION) {
@@ -62,8 +64,13 @@ if ($ARCH -eq "AMD64") {
     exit 1
 }
 
+if ($WINDOWS_VARIANT -ne "standard" -and $WINDOWS_VARIANT -ne "cuda") {
+    Write-Error "Unsupported GOOSE_WINDOWS_VARIANT '$WINDOWS_VARIANT'. Expected 'standard' or 'cuda'."
+    exit 1
+}
+
 # --- 3) Build download URL ---
-$FILE = "goose-$ARCH-pc-windows-gnu.zip"
+$FILE = if ($WINDOWS_VARIANT -eq "cuda") { "goose-$ARCH-pc-windows-msvc-cuda.zip" } else { "goose-$ARCH-pc-windows-msvc.zip" }
 $DOWNLOAD_URL = "https://github.com/$REPO/releases/download/$RELEASE_TAG/$FILE"
 
 Write-Host "Downloading $RELEASE_TAG release: $FILE..." -ForegroundColor Green
@@ -143,39 +150,7 @@ if (Test-Path $SOURCE_GOOSE) {
     exit 1
 }
 
-# --- 10) Install temporal-service if it exists ---
-$SOURCE_TEMPORAL_SERVICE = Join-Path $EXTRACT_DIR "temporal-service.exe"
-if (Test-Path $SOURCE_TEMPORAL_SERVICE) {
-    $DEST_TEMPORAL_SERVICE = Join-Path $env:GOOSE_BIN_DIR "temporal-service.exe"
-    Write-Host "Moving temporal-service to $DEST_TEMPORAL_SERVICE" -ForegroundColor Green
-    try {
-        # Remove existing file if it exists to avoid conflicts
-        if (Test-Path $DEST_TEMPORAL_SERVICE) {
-            Remove-Item -Path $DEST_TEMPORAL_SERVICE -Force
-        }
-        Move-Item -Path $SOURCE_TEMPORAL_SERVICE -Destination $DEST_TEMPORAL_SERVICE -Force
-    } catch {
-        Write-Warning "Failed to move temporal-service.exe: $($_.Exception.Message)"
-    }
-}
-
-# --- 11) Install temporal CLI if it exists ---
-$SOURCE_TEMPORAL = Join-Path $EXTRACT_DIR "temporal.exe"
-if (Test-Path $SOURCE_TEMPORAL) {
-    $DEST_TEMPORAL = Join-Path $env:GOOSE_BIN_DIR "temporal.exe"
-    Write-Host "Moving temporal CLI to $DEST_TEMPORAL" -ForegroundColor Green
-    try {
-        # Remove existing file if it exists to avoid conflicts
-        if (Test-Path $DEST_TEMPORAL) {
-            Remove-Item -Path $DEST_TEMPORAL -Force
-        }
-        Move-Item -Path $SOURCE_TEMPORAL -Destination $DEST_TEMPORAL -Force
-    } catch {
-        Write-Warning "Failed to move temporal.exe: $($_.Exception.Message)"
-    }
-}
-
-# --- 12) Copy Windows runtime DLLs if they exist ---
+# --- 10) Copy Windows runtime DLLs if they exist ---
 $DLL_FILES = Get-ChildItem -Path $EXTRACT_DIR -Filter "*.dll" -ErrorAction SilentlyContinue
 foreach ($dll in $DLL_FILES) {
     $DEST_DLL = Join-Path $env:GOOSE_BIN_DIR $dll.Name
@@ -191,7 +166,7 @@ foreach ($dll in $DLL_FILES) {
     }
 }
 
-# --- 13) Clean up temporary directory ---
+# --- 11) Clean up temporary directory ---
 try {
     Remove-Item -Path $TMP_DIR -Recurse -Force
     Write-Host "Cleaned up temporary directory." -ForegroundColor Yellow
@@ -199,10 +174,10 @@ try {
     Write-Warning "Could not clean up temporary directory: $TMP_DIR"
 }
 
-# --- 14) Configure Goose (Optional) ---
+# --- 12) Configure goose (Optional) ---
 if ($CONFIGURE -eq "true") {
     Write-Host ""
-    Write-Host "Configuring Goose" -ForegroundColor Green
+    Write-Host "Configuring goose" -ForegroundColor Green
     Write-Host ""
     try {
         & $DEST_GOOSE configure
@@ -213,11 +188,11 @@ if ($CONFIGURE -eq "true") {
     Write-Host "Skipping 'goose configure', you may need to run this manually later" -ForegroundColor Yellow
 }
 
-# --- 15) Check PATH and give instructions if needed ---
+# --- 13) Check PATH and give instructions if needed ---
 $CURRENT_PATH = $env:PATH
 if ($CURRENT_PATH -notlike "*$env:GOOSE_BIN_DIR*") {
     Write-Host ""
-    Write-Host "Warning: Goose installed, but $env:GOOSE_BIN_DIR is not in your PATH." -ForegroundColor Yellow
+    Write-Host "Warning: goose installed, but $env:GOOSE_BIN_DIR is not in your PATH." -ForegroundColor Yellow
     Write-Host "To add it to your PATH permanently, run the following command as Administrator:" -ForegroundColor Yellow
     Write-Host "    [Environment]::SetEnvironmentVariable('PATH', `$env:PATH + ';$env:GOOSE_BIN_DIR', 'Machine')" -ForegroundColor Cyan
     Write-Host ""
@@ -229,5 +204,5 @@ if ($CURRENT_PATH -notlike "*$env:GOOSE_BIN_DIR*") {
     Write-Host ""
 }
 
-Write-Host "Goose CLI installation completed successfully!" -ForegroundColor Green
-Write-Host "Goose is installed at: $DEST_GOOSE" -ForegroundColor Green
+Write-Host "goose CLI installation completed successfully!" -ForegroundColor Green
+Write-Host "goose is installed at: $DEST_GOOSE" -ForegroundColor Green

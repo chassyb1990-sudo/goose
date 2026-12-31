@@ -1,72 +1,170 @@
-use oauth2::{basic::BasicTokenType, EmptyExtraTokenFields, StandardTokenResponse};
-use reqwest::IntoUrl;
-use rmcp::transport::{auth::OAuthState, AuthError};
+use rmcp::transport::auth::{AuthError, CredentialStore, StoredCredentials};
 use serde::{Deserialize, Serialize};
 
 use crate::config::Config;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SerializableCredentials {
-    pub client_id: String,
-    pub token_response: Option<StandardTokenResponse<EmptyExtraTokenFields, BasicTokenType>>,
+#[derive(Serialize, Deserialize)]
+struct PersistedCredentials {
+    #[serde(flatten)]
+    credentials: StoredCredentials,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    requested_scopes: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resource_url: Option<String>,
 }
 
-fn secret_key(name: &str) -> String {
-    format!("oauth_creds_{name}")
+/// Goose-specific credential store that uses the Config system
+///
+/// This implementation stores OAuth credentials in the goose configuration
+/// system, which handles secure storage (e.g., keychain integration).
+
+#[derive(Clone)]
+pub struct GooseCredentialStore {
+    name: String,
+    resource_url: Option<String>,
 }
 
-pub async fn save_credentials(
-    name: &str,
-    oauth_state: &OAuthState,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let config = Config::global();
-    let (client_id, token_response) = oauth_state.get_credentials().await?;
+impl GooseCredentialStore {
+    pub fn new(name: String) -> Self {
+        Self {
+            name,
+            resource_url: None,
+        }
+    }
 
-    let credentials = SerializableCredentials {
-        client_id,
-        token_response,
-    };
+    pub(super) fn for_resource(name: String, url: &str) -> Self {
+        Self {
+            name,
+            resource_url: Some(url.to_owned()),
+        }
+    }
 
-    let value = serde_json::to_value(&credentials)?;
-    let key = secret_key(name);
-    config.set_secret(&key, value)?;
+    #[cfg(feature = "mcp-connection-test")]
+    pub(super) fn bound_credentials(&self) -> Option<(StoredCredentials, Option<Vec<String>>)> {
+        let resource = self.resource_url.as_ref()?;
+        let stored = self.load_persisted().ok()??;
+        (stored.resource_url.as_ref() == Some(resource))
+            .then_some((stored.credentials, stored.requested_scopes))
+    }
 
-    Ok(())
+    fn secret_key(&self) -> String {
+        format!("oauth_creds_{}", self.name)
+    }
+
+    fn load_persisted(&self) -> Result<Option<PersistedCredentials>, AuthError> {
+        let config = Config::global();
+        let key = self.secret_key();
+
+        match config.get_secret::<PersistedCredentials>(&key) {
+            Ok(credentials) => Ok(Some(credentials)),
+            Err(_) => Ok(None),
+        }
+    }
+
+    fn save_persisted(&self, credentials: PersistedCredentials) -> Result<(), AuthError> {
+        let config = Config::global();
+        let key = self.secret_key();
+
+        config
+            .set_secret(&key, &credentials)
+            .map_err(|e| AuthError::InternalError(format!("Failed to save credentials: {}", e)))
+    }
+
+    pub fn load_requested_scopes(&self) -> Result<Option<Vec<String>>, AuthError> {
+        Ok(self
+            .load_persisted()?
+            .and_then(|credentials| credentials.requested_scopes))
+    }
+
+    pub fn save_with_requested_scopes(
+        &self,
+        credentials: StoredCredentials,
+        requested_scopes: Option<Vec<String>>,
+    ) -> Result<(), AuthError> {
+        // A refresh can retain a binding established during authorization. It
+        // cannot establish one for a legacy grant or a different destination.
+        let resource_url = self
+            .load_persisted()?
+            .and_then(|stored| stored.resource_url)
+            .filter(|url| Some(url) == self.resource_url.as_ref());
+        self.save_persisted(PersistedCredentials {
+            credentials,
+            requested_scopes,
+            resource_url,
+        })
+    }
+
+    pub(super) fn save_authorized_grant(
+        &self,
+        credentials: StoredCredentials,
+        requested_scopes: Option<Vec<String>>,
+    ) -> Result<(), AuthError> {
+        self.save_persisted(PersistedCredentials {
+            credentials,
+            requested_scopes,
+            resource_url: self.resource_url.clone(),
+        })
+    }
 }
 
-async fn load_credentials(
-    name: &str,
-) -> Result<SerializableCredentials, Box<dyn std::error::Error>> {
-    let config = Config::global();
-    let key = secret_key(name);
-    let credentials: SerializableCredentials = config.get_secret(&key)?;
+#[async_trait::async_trait]
+impl CredentialStore for GooseCredentialStore {
+    async fn load(&self) -> Result<Option<StoredCredentials>, AuthError> {
+        Ok(self
+            .load_persisted()?
+            .map(|credentials| credentials.credentials))
+    }
 
-    Ok(credentials)
+    async fn save(&self, credentials: StoredCredentials) -> Result<(), AuthError> {
+        let requested_scopes = self.load_requested_scopes()?;
+        self.save_with_requested_scopes(credentials, requested_scopes)
+    }
+
+    async fn clear(&self) -> Result<(), AuthError> {
+        let config = Config::global();
+        let key = self.secret_key();
+
+        config
+            .delete_secret(&key)
+            .map_err(|e| AuthError::InternalError(format!("Failed to clear credentials: {}", e)))
+    }
 }
 
-pub fn clear_credentials(name: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let config = Config::global();
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    Ok(config.delete_secret(&secret_key(name))?)
-}
+    fn credentials() -> StoredCredentials {
+        StoredCredentials::new(
+            "client-id".to_string(),
+            None,
+            vec!["scope.read".to_string()],
+            Some(123),
+        )
+    }
 
-pub async fn load_cached_state<U: IntoUrl>(
-    base_url: U,
-    name: &str,
-) -> Result<OAuthState, AuthError> {
-    let credentials = load_credentials(name)
-        .await
-        .map_err(|e| AuthError::InternalError(format!("Failed to load credentials: {}", e)))?;
+    #[test]
+    fn persisted_credentials_read_the_legacy_shape() {
+        let legacy = serde_json::to_value(credentials()).unwrap();
+        let persisted: PersistedCredentials = serde_json::from_value(legacy).unwrap();
 
-    if let Some(token_response) = credentials.token_response {
-        let mut oauth_state = OAuthState::new(base_url, None).await?;
-        oauth_state
-            .set_credentials(&credentials.client_id, token_response)
-            .await?;
-        Ok(oauth_state)
-    } else {
-        Err(AuthError::InternalError(
-            "No token response in cached credentials".to_string(),
-        ))
+        assert_eq!(persisted.credentials.client_id, "client-id");
+        assert_eq!(persisted.credentials.granted_scopes, vec!["scope.read"]);
+        assert_eq!(persisted.requested_scopes, None);
+        assert_eq!(persisted.resource_url, None);
+    }
+
+    #[test]
+    fn persisted_credentials_remain_readable_as_stored_credentials() {
+        let persisted = PersistedCredentials {
+            credentials: credentials(),
+            requested_scopes: Some(vec!["scope.read".to_string(), "scope.write".to_string()]),
+            resource_url: Some("https://example.com/mcp".into()),
+        };
+        let value = serde_json::to_value(persisted).unwrap();
+        let credentials: StoredCredentials = serde_json::from_value(value).unwrap();
+
+        assert_eq!(credentials.client_id, "client-id");
+        assert_eq!(credentials.granted_scopes, vec!["scope.read"]);
     }
 }

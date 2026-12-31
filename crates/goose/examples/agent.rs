@@ -1,23 +1,39 @@
-use std::sync::Arc;
-
 use dotenvy::dotenv;
 use futures::StreamExt;
-use goose::agents::{Agent, AgentEvent, ExtensionConfig};
-use goose::config::{DEFAULT_EXTENSION_DESCRIPTION, DEFAULT_EXTENSION_TIMEOUT};
+use goose::agents::{
+    AgentEvent, ExtensionConfig, SessionConfig, StateMachineServices, StateMachineServicesConfig,
+};
+use goose::config::{GooseMode, DEFAULT_EXTENSION_DESCRIPTION, DEFAULT_EXTENSION_TIMEOUT};
 use goose::conversation::message::Message;
-use goose::conversation::Conversation;
-use goose::providers::databricks::DatabricksProvider;
+use goose::providers::create;
+use goose::session::session_manager::SessionType;
+use std::path::PathBuf;
 
 #[tokio::main]
-async fn main() {
-    // Setup a model provider from env vars
+async fn main() -> anyhow::Result<()> {
     let _ = dotenv();
 
-    let provider = Arc::new(DatabricksProvider::default());
+    let provider = create("databricks", Vec::new()).await?;
+    let model_config = goose::model_config::model_config_from_user_config(
+        "databricks",
+        std::env::var("DATABRICKS_MODEL")?,
+    )?;
 
-    // Setup an agent with the developer extension
-    let agent = Agent::new();
-    let _ = agent.update_provider(provider).await;
+    let services = StateMachineServices::with_config(StateMachineServicesConfig::cli());
+
+    let session = services
+        .session_manager
+        .create_session(
+            PathBuf::default(),
+            "max-turn-test".to_string(),
+            SessionType::Hidden,
+            GooseMode::default(),
+        )
+        .await?;
+
+    services
+        .update_provider(provider, model_config, &session.id)
+        .await?;
 
     let config = ExtensionConfig::stdio(
         "developer",
@@ -26,20 +42,35 @@ async fn main() {
         DEFAULT_EXTENSION_TIMEOUT,
     )
     .with_args(vec!["mcp", "developer"]);
-    agent.add_extension(config).await.unwrap();
+    services
+        .extension_manager
+        .enable(&session.id, config)
+        .await?;
 
     println!("Extensions:");
-    for extension in agent.list_extensions().await {
+    for extension in services
+        .extension_manager
+        .list_extensions(&session.id)
+        .await?
+    {
         println!("  {}", extension);
     }
 
-    let conversation = Conversation::new(vec![Message::user()
-        .with_text("can you summarize the readme.md in this dir using just a haiku?")])
-    .unwrap();
+    let session_config = SessionConfig {
+        id: session.id,
+        schedule_id: None,
+        max_turns: None,
+    };
 
-    let mut stream = agent.reply(conversation, None, None).await.unwrap();
+    let user_message = Message::user()
+        .with_text("can you summarize the readme.md in this dir using just a haiku?");
+
+    let mut stream = services.reply(user_message, session_config, None).await?;
+
     while let Some(Ok(AgentEvent::Message(message))) = stream.next().await {
-        println!("{}", serde_json::to_string_pretty(&message).unwrap());
+        println!("{}", serde_json::to_string_pretty(&message)?);
         println!("\n");
     }
+
+    Ok(())
 }

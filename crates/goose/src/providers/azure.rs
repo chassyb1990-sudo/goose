@@ -1,46 +1,25 @@
 use anyhow::Result;
 use async_trait::async_trait;
-use serde::Serialize;
-use serde_json::Value;
 
 use super::api_client::{ApiClient, AuthMethod, AuthProvider};
 use super::azureauth::{AuthError, AzureAuth};
-use super::base::{ConfigKey, Provider, ProviderMetadata, ProviderUsage, Usage};
-use super::errors::ProviderError;
-use super::formats::openai::{create_request, get_usage, response_to_message};
-use super::retry::ProviderRetry;
-use super::utils::{emit_debug_trace, get_model, handle_response_openai_compat, ImageFormat};
-use crate::conversation::message::Message;
-use crate::impl_provider_default;
-use crate::model::ModelConfig;
-use rmcp::model::Tool;
+use super::base::{ConfigKey, ProviderDef, ProviderMetadata};
+use super::openai_compatible::OpenAiCompatibleProvider;
+use futures::future::BoxFuture;
 
-pub const AZURE_DEFAULT_MODEL: &str = "gpt-4o";
+const AZURE_PROVIDER_NAME: &str = "azure_openai";
+const AZURE_CATALOG_PROVIDER_ID: &str = "azure";
 pub const AZURE_DOC_URL: &str =
     "https://learn.microsoft.com/en-us/azure/ai-services/openai/concepts/models";
-pub const AZURE_DEFAULT_API_VERSION: &str = "2024-10-21";
-pub const AZURE_OPENAI_KNOWN_MODELS: &[&str] = &["gpt-4o", "gpt-4o-mini", "gpt-4"];
+const AZURE_DEFAULT_API_VERSION: &str = "2024-10-21";
 
-#[derive(Debug)]
-pub struct AzureProvider {
-    api_client: ApiClient,
-    deployment_name: String,
-    api_version: String,
-    model: ModelConfig,
+/// New-style Azure AI endpoints use `/v1/` paths and reject the `api-version` query param.
+fn is_v1_endpoint(endpoint: &str) -> bool {
+    let normalized = endpoint.trim_end_matches('/');
+    normalized.ends_with("/v1") || endpoint.contains("/v1/")
 }
 
-impl Serialize for AzureProvider {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        use serde::ser::SerializeStruct;
-        let mut state = serializer.serialize_struct("AzureProvider", 2)?;
-        state.serialize_field("deployment_name", &self.deployment_name)?;
-        state.serialize_field("api_version", &self.api_version)?;
-        state.end()
-    }
-}
+pub struct AzureProvider;
 
 // Custom auth provider that wraps AzureAuth
 struct AzureAuthProvider {
@@ -60,7 +39,8 @@ impl AuthProvider for AzureAuthProvider {
             super::azureauth::AzureCredentials::ApiKey(_) => {
                 Ok(("api-key".to_string(), auth_token.token_value))
             }
-            super::azureauth::AzureCredentials::DefaultCredential => Ok((
+            super::azureauth::AzureCredentials::BearerToken(_)
+            | super::azureauth::AzureCredentials::DefaultCredential => Ok((
                 "Authorization".to_string(),
                 format!("Bearer {}", auth_token.token_value),
             )),
@@ -68,98 +48,131 @@ impl AuthProvider for AzureAuthProvider {
     }
 }
 
-impl_provider_default!(AzureProvider);
-
-impl AzureProvider {
-    pub fn from_env(model: ModelConfig) -> Result<Self> {
-        let config = crate::config::Config::global();
-        let endpoint: String = config.get_param("AZURE_OPENAI_ENDPOINT")?;
-        let deployment_name: String = config.get_param("AZURE_OPENAI_DEPLOYMENT_NAME")?;
-        let api_version: String = config
-            .get_param("AZURE_OPENAI_API_VERSION")
-            .unwrap_or_else(|_| AZURE_DEFAULT_API_VERSION.to_string());
-
-        let api_key = config
-            .get_secret("AZURE_OPENAI_API_KEY")
-            .ok()
-            .filter(|key: &String| !key.is_empty());
-        let auth = AzureAuth::new(api_key).map_err(|e| match e {
-            AuthError::Credentials(msg) => anyhow::anyhow!("Credentials error: {}", msg),
-            AuthError::TokenExchange(msg) => anyhow::anyhow!("Token exchange error: {}", msg),
-        })?;
-
-        let auth_provider = AzureAuthProvider { auth };
-        let api_client = ApiClient::new(endpoint, AuthMethod::Custom(Box::new(auth_provider)))?;
-
-        Ok(Self {
-            api_client,
-            deployment_name,
-            api_version,
-            model,
-        })
-    }
-
-    async fn post(&self, payload: &Value) -> Result<Value, ProviderError> {
-        // Build the path for Azure OpenAI
-        let path = format!(
-            "openai/deployments/{}/chat/completions?api-version={}",
-            self.deployment_name, self.api_version
-        );
-
-        let response = self.api_client.response_post(&path, payload).await?;
-        handle_response_openai_compat(response).await
+impl oi_kit_providers::base::ProviderDescriptor for AzureProvider {
+    fn metadata() -> ProviderMetadata {
+        ProviderMetadata::new(
+            AZURE_PROVIDER_NAME,
+            "Azure OpenAI",
+            "Models through Azure OpenAI Service (supports API key, Entra ID bearer token, and Azure credential chain)",
+            AZURE_DOC_URL,
+            vec![
+                ConfigKey::new("AZURE_OPENAI_ENDPOINT", true, false, None, true),
+                ConfigKey::new("AZURE_OPENAI_DEPLOYMENT_NAME", true, false, None, true),
+                ConfigKey::new("AZURE_OPENAI_API_VERSION", false, false, None, false),
+                ConfigKey::new("AZURE_OPENAI_API_KEY", false, true, Some(""), true),
+                ConfigKey::new("AZURE_OPENAI_AD_TOKEN", false, true, Some(""), true),
+            ],
+        )
+        .with_catalog_provider_id(AZURE_CATALOG_PROVIDER_ID)
+        .with_setup(
+            crate::providers::catalog::ProviderSetupMetadata::new(
+                crate::providers::catalog::ProviderSetupCategory::Model,
+                crate::providers::catalog::ProviderSetupMethod::ConfigFields,
+                crate::providers::catalog::ProviderSetupGroup::Additional,
+            )
+            .with_field("AZURE_OPENAI_ENDPOINT", "Endpoint", Some("https://your-resource.openai.azure.com"), None)
+            .with_field("AZURE_OPENAI_DEPLOYMENT_NAME", "Deployment", Some("gpt-4o"), None)
+            .with_field("AZURE_OPENAI_API_KEY", "API Key", Some("Paste your API key"), None)
+            .with_field("AZURE_OPENAI_AD_TOKEN", "Entra ID Token", Some("Optional: short-lived Microsoft Entra access token"), None),
+        )
     }
 }
 
-#[async_trait]
-impl Provider for AzureProvider {
-    fn metadata() -> ProviderMetadata {
-        ProviderMetadata::new(
-            "azure_openai",
-            "Azure OpenAI",
-            "Models through Azure OpenAI Service (uses Azure credential chain by default)",
-            "gpt-4o",
-            AZURE_OPENAI_KNOWN_MODELS.to_vec(),
-            AZURE_DOC_URL,
-            vec![
-                ConfigKey::new("AZURE_OPENAI_ENDPOINT", true, false, None),
-                ConfigKey::new("AZURE_OPENAI_DEPLOYMENT_NAME", true, false, None),
-                ConfigKey::new("AZURE_OPENAI_API_VERSION", true, false, Some("2024-10-21")),
-                ConfigKey::new("AZURE_OPENAI_API_KEY", true, true, Some("")),
-            ],
-        )
+impl ProviderDef for AzureProvider {
+    type Provider = OpenAiCompatibleProvider;
+
+    fn from_env(
+        _extensions: Vec<crate::config::ExtensionConfig>,
+        tls_config: Option<crate::providers::api_client::TlsConfig>,
+    ) -> BoxFuture<'static, Result<Self::Provider>> {
+        Box::pin(async move {
+            let config = crate::config::Config::global();
+            let endpoint: String = config.get_param("AZURE_OPENAI_ENDPOINT")?;
+            let deployment_name: String = config.get_param("AZURE_OPENAI_DEPLOYMENT_NAME")?;
+            let api_version: Option<String> = config
+                .get_param("AZURE_OPENAI_API_VERSION")
+                .ok()
+                .or_else(|| {
+                    if is_v1_endpoint(&endpoint) {
+                        None
+                    } else {
+                        Some(AZURE_DEFAULT_API_VERSION.to_string())
+                    }
+                });
+
+            let api_key = config
+                .get_secret("AZURE_OPENAI_API_KEY")
+                .ok()
+                .filter(|key: &String| !key.is_empty());
+            let ad_token = config
+                .get_secret("AZURE_OPENAI_AD_TOKEN")
+                .ok()
+                .filter(|token: &String| !token.is_empty());
+            let auth = AzureAuth::new(api_key, ad_token).map_err(|e| match e {
+                AuthError::Credentials(msg) => anyhow::anyhow!("Credentials error: {}", msg),
+                AuthError::TokenExchange(msg) => anyhow::anyhow!("Token exchange error: {}", msg),
+            })?;
+
+            let auth_provider = AzureAuthProvider { auth };
+            let host = format!("{}/openai", endpoint.trim_end_matches('/'));
+            let mut api_client = ApiClient::new_with_tls(
+                host,
+                AuthMethod::Custom(Box::new(auth_provider)),
+                tls_config,
+            )?
+            .with_request_builder(crate::session_context::session_id_request_builder());
+            if let Some(version) = api_version {
+                api_client = api_client.with_query(vec![("api-version".to_string(), version)]);
+            }
+
+            Ok(OpenAiCompatibleProvider::new(
+                AZURE_PROVIDER_NAME.to_string(),
+                api_client,
+                format!("deployments/{}/", deployment_name),
+            )
+            .with_catalog_provider_id(AZURE_CATALOG_PROVIDER_ID))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_is_v1_endpoint() {
+        assert!(is_v1_endpoint(
+            "https://my-resource.services.ai.azure.com/api/projects/my-proj/openai/v1"
+        ));
+        assert!(is_v1_endpoint(
+            "https://my-resource.services.ai.azure.com/api/projects/my-proj/openai/v1/"
+        ));
+        assert!(is_v1_endpoint(
+            "https://my-resource.services.ai.azure.com/v1/some/path"
+        ));
+
+        assert!(!is_v1_endpoint("https://my-resource.openai.azure.com"));
+        assert!(!is_v1_endpoint("https://my-resource.openai.azure.com/"));
+        assert!(!is_v1_endpoint(
+            "https://my-resource.openai.azure.com/openai"
+        ));
     }
 
-    fn get_model_config(&self) -> ModelConfig {
-        self.model.clone()
+    #[tokio::test]
+    async fn test_auth_header_bearer_token() {
+        let auth = AzureAuth::new(None, Some("my-token".to_string())).unwrap();
+        let provider = AzureAuthProvider { auth };
+        let (header, value) = provider.get_auth_header().await.unwrap();
+        assert_eq!(header, "Authorization");
+        assert_eq!(value, "Bearer my-token");
     }
 
-    #[tracing::instrument(
-        skip(self, model_config, system, messages, tools),
-        fields(model_config, input, output, input_tokens, output_tokens, total_tokens)
-    )]
-    async fn complete_with_model(
-        &self,
-        model_config: &ModelConfig,
-        system: &str,
-        messages: &[Message],
-        tools: &[Tool],
-    ) -> Result<(Message, ProviderUsage), ProviderError> {
-        let payload = create_request(model_config, system, messages, tools, &ImageFormat::OpenAi)?;
-        let response = self
-            .with_retry(|| async {
-                let payload_clone = payload.clone();
-                self.post(&payload_clone).await
-            })
-            .await?;
-
-        let message = response_to_message(&response)?;
-        let usage = response.get("usage").map(get_usage).unwrap_or_else(|| {
-            tracing::debug!("Failed to get usage data");
-            Usage::default()
-        });
-        let response_model = get_model(&response);
-        emit_debug_trace(model_config, &payload, &response, &usage);
-        Ok((message, ProviderUsage::new(response_model, usage)))
+    #[tokio::test]
+    async fn test_auth_header_api_key() {
+        let auth = AzureAuth::new(Some("my-key".to_string()), None).unwrap();
+        let provider = AzureAuthProvider { auth };
+        let (header, value) = provider.get_auth_header().await.unwrap();
+        assert_eq!(header, "api-key");
+        assert_eq!(value, "my-key");
     }
 }

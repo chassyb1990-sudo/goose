@@ -32,18 +32,18 @@ export default function CardContainer({
   header,
   body,
   onClick,
-  grayedOut = false,
+  grayedOut,
   testId,
   borderStyle = 'solid',
 }: CardContainerProps) {
   return (
     <div
       data-testid={testId}
-      className={`relative h-full p-[2px] overflow-hidden rounded-[9px] group/card 
+      className={`relative h-full p-[2px] overflow-hidden rounded-[9px] group/card
                  ${
                    grayedOut
-                     ? 'bg-borderSubtle hover:bg-gray-700'
-                     : 'bg-borderSubtle hover:bg-transparent hover:duration-300'
+                     ? 'bg-background-secondary hover:bg-gray-700'
+                     : 'bg-background-secondary hover:bg-transparent hover:duration-300'
                  }`}
       onClick={!grayedOut ? onClick : undefined}
       style={{
@@ -52,13 +52,13 @@ export default function CardContainer({
     >
       {!grayedOut && <GlowingRing />}
       <div
-        className={`relative bg-background-default rounded-lg p-3 transition-all duration-200 h-[160px] flex flex-col
+        className={`relative bg-background-primary rounded-lg p-3 transition-all duration-200 h-[160px] flex flex-col
                    ${header ? 'justify-between' : 'justify-center'}
                    ${borderStyle === 'dashed' ? 'border-2 border-dashed' : 'border'}
                    ${
                      grayedOut
-                       ? 'border-borderSubtle'
-                       : 'border-borderSubtle hover:border-borderStandard'
+                       ? 'border-border-primary'
+                       : 'border-border-primary hover:border-border-primary'
                    }`}
       >
         {header && (

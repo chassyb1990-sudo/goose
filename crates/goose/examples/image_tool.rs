@@ -2,14 +2,11 @@ use anyhow::Result;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use dotenvy::dotenv;
 use goose::conversation::message::Message;
-use goose::providers::{
-    bedrock::BedrockProvider, databricks::DatabricksProvider, openai::OpenAiProvider,
-};
-use mcp_core::tool::ToolCall;
-use rmcp::model::{Content, Tool};
+use goose::providers::create;
+use rmcp::model::{CallToolRequestParams, ContentBlock, Tool};
 use rmcp::object;
-use serde_json::json;
 use std::fs;
+use std::sync::Arc;
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -17,13 +14,33 @@ async fn main() -> Result<()> {
     dotenv().ok();
 
     // Create providers
-    let providers: Vec<Box<dyn goose::providers::base::Provider + Send + Sync>> = vec![
-        Box::new(DatabricksProvider::default()),
-        Box::new(OpenAiProvider::default()),
-        Box::new(BedrockProvider::default()),
+    let providers: Vec<(
+        Arc<dyn goose::providers::base::Provider>,
+        oi_kit_providers::model::ModelConfig,
+    )> = vec![
+        (
+            create("databricks", Vec::new()).await?,
+            goose::model_config::model_config_from_user_config(
+                "databricks",
+                std::env::var("DATABRICKS_MODEL")?,
+            )?,
+        ),
+        (
+            create("openai", Vec::new()).await?,
+            goose::model_config::model_config_from_user_config(
+                "openai",
+                std::env::var("OPENAI_MODEL")?,
+            )?,
+        ),
+        (
+            create("anthropic", Vec::new()).await?,
+            goose::model_config::model_config_from_user_config(
+                "anthropic",
+                std::env::var("ANTHROPIC_MODEL")?,
+            )?,
+        ),
     ];
-
-    for provider in providers {
+    for (provider, model_config) in providers {
         // Read and encode test image
         let image_data = fs::read("crates/goose/examples/test_assets/test_image.png")?;
         let base64_image = BASE64.encode(image_data);
@@ -33,13 +50,15 @@ async fn main() -> Result<()> {
             Message::user().with_text("Read the image at ./test_image.png please"),
             Message::assistant().with_tool_request(
                 "000",
-                Ok(ToolCall::new(
-                    "view_image",
-                    json!({"path": "./test_image.png"}),
-                )),
+                Ok(CallToolRequestParams::new("view_image")
+                    .with_arguments(object!({"path": "./test_image.png"}))),
             ),
-            Message::user()
-                .with_tool_response("000", Ok(vec![Content::image(base64_image, "image/png")])),
+            Message::user().with_tool_response(
+                "000",
+                Ok(rmcp::model::CallToolResult::success(vec![
+                    ContentBlock::image(base64_image, "image/png"),
+                ])),
+            ),
         ];
 
         // Get a response from the model about the image
@@ -56,6 +75,7 @@ async fn main() -> Result<()> {
         });
         let (response, usage) = provider
             .complete(
+                &model_config,
                 "You are a helpful assistant. Please describe any text you see in the image.",
                 &messages,
                 &[Tool::new("view_image", "View an image", input_schema)],

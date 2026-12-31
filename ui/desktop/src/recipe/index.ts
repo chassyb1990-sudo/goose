@@ -1,109 +1,33 @@
-import {
-  createRecipe as apiCreateRecipe,
-  encodeRecipe as apiEncodeRecipe,
-  decodeRecipe as apiDecodeRecipe,
-  scanRecipe as apiScanRecipe,
-} from '../api';
 import type {
-  CreateRecipeRequest as ApiCreateRecipeRequest,
-  CreateRecipeResponse as ApiCreateRecipeResponse,
-  RecipeParameter,
-  Message as ApiMessage,
-  Role,
-  MessageContent,
-} from '../api';
-import type { Message as FrontendMessage } from '../types/message';
+  RecipeDto,
+  RecipeExtensionDto,
+  RecipeListEntryDto,
+  RecipeParameterDto,
+  RecipeSettingsDto,
+} from '@aaif/goose-acp-client';
+import {
+  decodeRecipe as acpDecodeRecipe,
+  encodeRecipe as acpEncodeRecipe,
+  parseRecipe as acpParseRecipe,
+  scanRecipe as acpScanRecipe,
+} from '../acp/recipe';
 
-// Re-export OpenAPI types with frontend-specific additions
-export type Parameter = RecipeParameter;
-export type Recipe = import('../api').Recipe & {
+export type Parameter = RecipeParameterDto;
+export type RecipeExtension = RecipeExtensionDto;
+export type RecipeSettings = RecipeSettingsDto;
+export type Recipe = RecipeDto & {
   // TODO: Separate these from the raw recipe type
   // Properties added for scheduled execution
   scheduledJobId?: string;
   isScheduledExecution?: boolean;
-  // TODO: Separate these from the raw recipe type
-  // Legacy frontend properties (not in OpenAPI schema)
-  profile?: string;
-  goosehints?: string;
-  mcps?: number;
 };
-
-// Create frontend-compatible type that accepts frontend Message until we can refactor.
-export interface CreateRecipeRequest {
-  // TODO: Fix this type to match Message OpenAPI spec
-  messages: FrontendMessage[];
-  title: string;
-  description: string;
-  activities?: string[];
-  author?: {
-    contact?: string;
-    metadata?: string;
-  };
-}
-
-export type CreateRecipeResponse = ApiCreateRecipeResponse;
-
-function convertFrontendMessageToApiMessage(frontendMessage: FrontendMessage): ApiMessage {
-  // TODO: Fix this type to match Message OpenAPI spec
-  return {
-    id: frontendMessage.id,
-    role: frontendMessage.role as Role,
-    content: frontendMessage.content.map((content) => ({
-      ...content,
-      // Convert toolCall to match API expectations
-      ...(content.type === 'toolRequest' && 'toolCall' in content
-        ? {
-            toolCall: content.toolCall as unknown as { [key: string]: unknown },
-          }
-        : {}),
-    })) as MessageContent[],
-    created: frontendMessage.created,
-  };
-}
-
-export async function createRecipe(request: CreateRecipeRequest): Promise<CreateRecipeResponse> {
-  console.log('Creating recipe with request:', JSON.stringify(request, null, 2));
-
-  try {
-    const apiRequest: ApiCreateRecipeRequest = {
-      messages: request.messages.map(convertFrontendMessageToApiMessage),
-      title: request.title,
-      description: request.description,
-      activities: request.activities || undefined,
-      author: request.author
-        ? {
-            contact: request.author.contact || undefined,
-            metadata: request.author.metadata || undefined,
-          }
-        : undefined,
-    };
-
-    const response = await apiCreateRecipe({
-      body: apiRequest,
-    });
-
-    if (!response.data) {
-      throw new Error('No data returned from API');
-    }
-
-    return response.data;
-  } catch (error) {
-    console.error('Failed to create recipe:', error);
-    throw error;
-  }
-}
+export type RecipeManifest = Omit<RecipeListEntryDto, 'recipe'> & {
+  recipe: Recipe;
+};
 
 export async function encodeRecipe(recipe: Recipe): Promise<string> {
   try {
-    const response = await apiEncodeRecipe({
-      body: { recipe },
-    });
-
-    if (!response.data) {
-      throw new Error('No data returned from API');
-    }
-
-    return response.data.deeplink;
+    return await acpEncodeRecipe(recipe);
   } catch (error) {
     console.error('Failed to encode recipe:', error);
     throw error;
@@ -111,23 +35,8 @@ export async function encodeRecipe(recipe: Recipe): Promise<string> {
 }
 
 export async function decodeRecipe(deeplink: string): Promise<Recipe> {
-  console.log('Decoding recipe from deeplink:', deeplink);
-
   try {
-    const response = await apiDecodeRecipe({
-      body: { deeplink },
-    });
-
-    if (!response.data) {
-      throw new Error('No data returned from API');
-    }
-
-    if (!response.data.recipe) {
-      console.error('Decoded recipe is null:', response.data);
-      throw new Error('Decoded recipe is null');
-    }
-
-    return response.data.recipe as Recipe;
+    return stripEmptyExtensions(await acpDecodeRecipe(deeplink));
   } catch (error) {
     console.error('Failed to decode deeplink:', error);
     throw error;
@@ -136,15 +45,7 @@ export async function decodeRecipe(deeplink: string): Promise<Recipe> {
 
 export async function scanRecipe(recipe: Recipe): Promise<{ has_security_warnings: boolean }> {
   try {
-    const response = await apiScanRecipe({
-      body: { recipe },
-    });
-
-    if (!response.data) {
-      throw new Error('No data returned from API');
-    }
-
-    return response.data;
+    return await acpScanRecipe(recipe);
   } catch (error) {
     console.error('Failed to scan recipe:', error);
     throw error;
@@ -154,4 +55,67 @@ export async function scanRecipe(recipe: Recipe): Promise<{ has_security_warning
 export async function generateDeepLink(recipe: Recipe): Promise<string> {
   const encoded = await encodeRecipe(recipe);
   return `goose://recipe?config=${encoded}`;
+}
+
+/**
+ * Strips empty extensions arrays from recipes before passing to the backend.
+ *
+ * This is a backwards compatibility workaround for the desktop app. Previously,
+ * the UI was saving recipes with an empty `extensions: []` array, which the
+ * backend interprets as "use no extensions" rather than "use user's default
+ * extensions". By removing the empty array, the backend will fall back to
+ * loading the user's configured default extensions.
+ *
+ * This can be removed once we have the ability to manage recipe extensions
+ * directly in the UI, allowing users to explicitly choose which extensions
+ * a recipe should use.
+ */
+export function stripEmptyExtensions(recipe: Recipe): Recipe {
+  if (Array.isArray(recipe.extensions) && recipe.extensions.length === 0) {
+    const { extensions: _, ...rest } = recipe;
+    return rest as Recipe;
+  }
+  return recipe;
+}
+
+export async function parseRecipeFromFile(fileContent: string): Promise<Recipe> {
+  try {
+    return await acpParseRecipe(fileContent);
+  } catch (error) {
+    let errorMessage = 'unknown error';
+    if (typeof error === 'object' && error !== null && 'message' in error) {
+      errorMessage = error.message as string;
+    }
+    throw new Error(errorMessage, { cause: error });
+  }
+}
+
+export async function parseDeeplink(deeplink: string): Promise<Recipe | null> {
+  try {
+    const cleanLink = deeplink.trim();
+
+    if (!cleanLink.startsWith('goose://recipe?config=')) {
+      throw new Error('Invalid deeplink format. Expected: goose://recipe?config=...');
+    }
+
+    const recipeEncoded = cleanLink.replace('goose://recipe?config=', '');
+
+    if (!recipeEncoded) {
+      throw new Error('No recipe configuration found in deeplink');
+    }
+    const recipe = await decodeRecipe(recipeEncoded);
+
+    if (!recipe.title || !recipe.description) {
+      throw new Error('Recipe is missing required fields (title, description)');
+    }
+
+    if (!recipe.instructions && !recipe.prompt) {
+      throw new Error('Recipe must have either instructions or prompt');
+    }
+
+    return recipe;
+  } catch (error) {
+    console.error('Failed to parse deeplink:', error);
+    return null;
+  }
 }

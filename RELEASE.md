@@ -1,28 +1,50 @@
 # Making a Release
 
-You'll generally create one of two release types: a regular feature release (minor version bump) or a bug-fixing patch release (patch version bump). Regular releases start on main, while patch releases start with an existing release tag.
+You'll generally create one of two release types: a regular feature release (minor version bump like 1.20) or a bug-fixing patch release (patch version bump like 1.20.1). 
 
-## Regular release from main
+goose uses GitHub actions to automate the release process. The actual releases are triggered by tags.
 
-1. Check out the main branch.
-1. Pick the new version. Use a new minor version (e.g. if the current latest release is 1.2.3, use 1.3.0). Save it using `export VERSION=<new version>`
-1. Run `just prepare-release $VERSION`. This will create a branch `release/<version>`
-1. Run `git push origin release/<version> --set-upstream` and open a PR into `main`. Use `git log --oneline --cherry-pick --right-only v<previous-version>...release/$VERSION` to generate a PR description
-1. Wait for the bundled version of the app which will be linked from a comment on the PR
-1. Test the bundled version of the app
-1. When ready, tag the release: run `just tag-push` to create the tag and push it. This will start the release process
-1. Once the release is created on [Github](https://github.com/block/goose/releases), merge the PR and run `just release-notes <prior release>` to generate release notes. Copy these into the release description.
+## Minor version releases
 
-## Patch release
+These are typically done once per week. The process has two automated phases:
 
-Follow the above steps, but rather than starting on main, start on the release tag you're interested in patching. Increment the patch version instead of minor (e.g. 1.2.3 -> 1.2.4). Bug fixes should be merged to main and then cherry-picked onto this branch.
+1. **Version bump PR** — An [action](https://github.com/aaif-goose/goose/actions/workflows/minor-release.yaml) runs every Tuesday (or can be triggered manually) that creates a PR to bump the version on `main`. Review and merge this PR.
 
-1. Before proceeding, make sure any fixes you're looking to include in a patch are merged into main, if possible.
-1. Check out the release you're patching using the tag (e.g `git checkout v1.3.0`). Set the version by incrementing the patch version (`export VERSION=1.3.1`).
-1. Run `just prepare-release $VERSION`.
-1. Cherry-pick the relevant fixes from the main branch.
-1. Test this build. When ready to make the release, proceed to the next step.
-1. Tag the release: run `just tag-push` to create the tag and push it. This will start the build process for your new release.
-1. Once the release is created on [Github](https://github.com/block/goose/releases), run `just release-notes <prior release>` to generate release notes. Copy these into the release description.
+2. **Release branch + PR** — When the version bump PR merges, automation creates a `release/<version>` branch from `main` and opens a release PR with a QA checklist.
 
-Note that you won't merge this branch into main.
+From there:
+- Test locally if you can (`just run-ui`)
+- Cherry-pick any last-minute fixes into the release branch if needed
+- Download and test the .zip from the release PR
+- When ready, follow the instructions on the release PR to tag and release
+
+To trigger the release, find [the corresponding PR](https://github.com/aaif-goose/goose/pulls?q=is%3Apr+%22chore%28release%29%22+author%3Aapp%2Fgithub-actions+) and follow the instructions in the PR description.
+
+## Patch version releases
+
+When a minor release is tagged, automation immediately creates the next patch release branch (e.g. `release/1.25.1` from `release/1.25.0`) with the version already bumped and a release PR open. Cherry-pick fixes into this branch, then tag when ready.
+
+To trigger the release, find [the corresponding PR](https://github.com/aaif-goose/goose/pulls?q=is%3Apr+%22chore%28release%29%22+%22%28patch%29%22+author%3Aapp%2Fgithub-actions+) and follow the instructions in the PR description.
+
+## High level release flow:
+
+```
+minor-release (cron/manual)
+  │
+  ▼
+version-bump PR → main (merge this)
+  │
+  ▼ (on merge)
+release/<V> branch created from main
+release PR opened (for QA, cherry-picks, testing)
+  │
+  ▼ (when ready)
+git tag v<V> origin/release/<V> && git push origin v<V>
+  │
+  ├─► release PR auto-closed (no merge needed)
+  ├─► release.yml builds & publishes
+  └─► patch release/<V+1> branch + PR auto-created
+        │
+        ▼ (cherry-pick fixes, then when ready)
+        git tag v<V+1> origin/release/<V+1> && git push origin v<V+1>
+```

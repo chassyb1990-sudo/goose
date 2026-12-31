@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.4
-# Goose CLI and Server Docker Image
+# goose CLI and Server Docker Image
 # Multi-stage build for minimal final image size
 
 # Build stage
@@ -9,9 +9,11 @@ FROM rust:1.82-bookworm AS builder
 RUN apt-get update && \
     apt-get install -y --no-install-recommends \
     build-essential \
+    cmake \
     pkg-config \
     libssl-dev \
     libdbus-1-dev \
+    libclang-dev \
     protobuf-compiler \
     libprotobuf-dev \
     ca-certificates \
@@ -40,6 +42,7 @@ RUN apt-get update && \
     ca-certificates \
     libssl3 \
     libdbus-1-3 \
+    libgomp1 \
     libxcb1 \
     curl \
     git \
@@ -67,7 +70,7 @@ ENTRYPOINT ["/usr/local/bin/goose"]
 CMD ["--help"]
 
 # Labels for metadata
-LABEL org.opencontainers.image.title="Goose"
-LABEL org.opencontainers.image.description="Goose CLI"
-LABEL org.opencontainers.image.vendor="Block"
-LABEL org.opencontainers.image.source="https://github.com/block/goose"
+LABEL org.opencontainers.image.title="goose"
+LABEL org.opencontainers.image.description="goose CLI"
+LABEL org.opencontainers.image.vendor="AAIF"
+LABEL org.opencontainers.image.source="https://github.com/aaif-goose/goose"

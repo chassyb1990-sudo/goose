@@ -1,396 +1,480 @@
 use anyhow::Result;
 use async_trait::async_trait;
-use serde_json::json;
+use serde_json::Value;
 use std::path::PathBuf;
 use std::process::Stdio;
-use tokio::io::{AsyncBufReadExt, BufReader};
+use std::sync::{Arc, OnceLock};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
-use super::base::{Provider, ProviderMetadata, ProviderUsage, Usage};
-use super::errors::ProviderError;
-use super::utils::emit_debug_trace;
+use super::base::{MessageStream, Provider, ProviderDef, ProviderMetadata};
+use super::cli_common::{error_from_event, extract_usage_tokens};
+use super::utils::filter_extensions_from_system_prompt;
+use crate::config::search_path::SearchPaths;
+use crate::config::Config;
 use crate::conversation::message::{Message, MessageContent};
-use crate::impl_provider_default;
-use crate::model::ModelConfig;
+use crate::providers::base::ConfigKey;
+use crate::subprocess::configure_subprocess;
+use async_stream::try_stream;
+use futures::future::BoxFuture;
+use oi_kit_providers::conversation::token_usage::{ProviderUsage, Usage};
+use oi_kit_providers::errors::ProviderError;
+use oi_kit_providers::model::ModelConfig;
 use rmcp::model::Role;
 use rmcp::model::Tool;
 
-pub const GEMINI_CLI_DEFAULT_MODEL: &str = "gemini-2.5-pro";
-pub const GEMINI_CLI_KNOWN_MODELS: &[&str] = &["gemini-2.5-pro"];
+const GEMINI_CLI_PROVIDER_NAME: &str = "gemini-cli";
 
 pub const GEMINI_CLI_DOC_URL: &str = "https://ai.google.dev/gemini-api/docs";
 
 #[derive(Debug, serde::Serialize)]
 pub struct GeminiCliProvider {
-    command: String,
-    model: ModelConfig,
+    command: PathBuf,
+    #[serde(skip)]
+    name: String,
+    #[serde(skip)]
+    cli_session_id: Arc<OnceLock<String>>,
 }
 
-impl_provider_default!(GeminiCliProvider);
+struct GeminiCliProcess {
+    child: tokio::process::Child,
+    reader: BufReader<tokio::process::ChildStdout>,
+    prompt_write: tokio::task::JoinHandle<std::io::Result<()>>,
+}
 
 impl GeminiCliProvider {
-    pub fn from_env(model: ModelConfig) -> Result<Self> {
-        let config = crate::config::Config::global();
-        let command: String = config
-            .get_param("GEMINI_CLI_COMMAND")
-            .unwrap_or_else(|_| "gemini".to_string());
-
-        let resolved_command = if !command.contains('/') {
-            Self::find_gemini_executable(&command).unwrap_or(command)
-        } else {
-            command
-        };
+    pub async fn from_env(
+        _tls_config: Option<crate::providers::api_client::TlsConfig>,
+    ) -> Result<Self> {
+        let config = Config::global();
+        let command: String = config.get_gemini_cli_command().unwrap_or_default().into();
+        let resolved_command = SearchPaths::builder().with_npm().resolve(&command)?;
 
         Ok(Self {
             command: resolved_command,
-            model,
+            name: GEMINI_CLI_PROVIDER_NAME.to_string(),
+            cli_session_id: Arc::new(OnceLock::new()),
         })
     }
 
-    /// Search for gemini executable in common installation locations
-    fn find_gemini_executable(command_name: &str) -> Option<String> {
-        let home = std::env::var("HOME").ok()?;
-
-        // Common locations where gemini might be installed
-        let search_paths = vec![
-            format!("{}/.gemini/local/{}", home, command_name),
-            format!("{}/.local/bin/{}", home, command_name),
-            format!("{}/bin/{}", home, command_name),
-            format!("/usr/local/bin/{}", command_name),
-            format!("/usr/bin/{}", command_name),
-            format!("/opt/gemini/{}", command_name),
-            format!("/opt/google/{}", command_name),
-        ];
-
-        for path in search_paths {
-            let path_buf = PathBuf::from(&path);
-            if path_buf.exists() && path_buf.is_file() {
-                // Check if it's executable
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    if let Ok(metadata) = std::fs::metadata(&path_buf) {
-                        let permissions = metadata.permissions();
-                        if permissions.mode() & 0o111 != 0 {
-                            tracing::info!("Found gemini executable at: {}", path);
-                            return Some(path);
-                        }
-                    }
-                }
-                #[cfg(not(unix))]
-                {
-                    // On non-Unix systems, just check if file exists
-                    tracing::info!("Found gemini executable at: {}", path);
-                    return Some(path);
-                }
-            }
-        }
-
-        // If not found in common locations, check if it's in PATH
-        if let Ok(path_var) = std::env::var("PATH") {
-            for dir in path_var.split(':') {
-                let full_path = format!("{}/{}", dir, command_name);
-                let path_buf = PathBuf::from(&full_path);
-                if path_buf.exists() && path_buf.is_file() {
-                    tracing::info!("Found gemini executable in PATH at: {}", full_path);
-                    return Some(full_path);
-                }
-            }
-        }
-
-        tracing::warn!("Could not find gemini executable in common locations");
-        None
+    fn session_id(&self) -> Option<&str> {
+        self.cli_session_id.get().map(|s| s.as_str())
     }
 
-    /// Filter out the Extensions section from the system prompt
-    fn filter_extensions_from_system_prompt(&self, system: &str) -> String {
-        // Find the Extensions section and remove it
-        if let Some(extensions_start) = system.find("# Extensions") {
-            // Look for the next major section that starts with #
-            let after_extensions = &system[extensions_start..];
-            if let Some(next_section_pos) = after_extensions[1..].find("\n# ") {
-                // Found next section, keep everything before Extensions and after the next section
-                let before_extensions = &system[..extensions_start];
-                let next_section_start = extensions_start + next_section_pos + 1;
-                let after_next_section = &system[next_section_start..];
-                format!("{}{}", before_extensions.trim_end(), after_next_section)
-            } else {
-                // No next section found, just remove everything from Extensions onward
-                system[..extensions_start].trim_end().to_string()
-            }
+    fn last_user_message_text(messages: &[Message]) -> String {
+        messages
+            .iter()
+            .rev()
+            .find(|m| m.role == Role::User)
+            .map(|m| m.as_concat_text())
+            .unwrap_or_default()
+    }
+
+    /// Build the prompt for the CLI invocation. When resuming a session the CLI
+    /// maintains conversation context internally, so only the latest user
+    /// message is needed. On the first turn (no session yet) the system prompt
+    /// is prepended — there is typically only one user message at that point.
+    fn build_prompt(&self, system: &str, messages: &[Message]) -> String {
+        let user_text = Self::last_user_message_text(messages);
+
+        if self.session_id().is_some() {
+            user_text
         } else {
-            // No Extensions section found, return original
-            system.to_string()
+            let filtered_system = filter_extensions_from_system_prompt(system);
+            if filtered_system.is_empty() {
+                user_text
+            } else {
+                format!("{filtered_system}\n\n{user_text}")
+            }
         }
     }
 
-    /// Execute gemini CLI command with simple text prompt
-    async fn execute_command(
+    fn build_command(&self, model_name: &str) -> Command {
+        let mut cmd = Command::new(&self.command);
+        configure_subprocess(&mut cmd);
+
+        if let Ok(path) = SearchPaths::builder().with_npm().path() {
+            cmd.env("PATH", path);
+        }
+
+        cmd.arg("-m").arg(model_name);
+
+        if let Some(sid) = self.session_id() {
+            cmd.arg("-r").arg(sid);
+        }
+
+        cmd.arg("--output-format").arg("stream-json").arg("--yolo");
+
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        cmd
+    }
+
+    fn spawn_command(
         &self,
         system: &str,
         messages: &[Message],
-        _tools: &[Tool],
-    ) -> Result<Vec<String>, ProviderError> {
-        // Create a simple prompt combining system + conversation
-        let mut full_prompt = String::new();
+        model_name: &str,
+    ) -> Result<GeminiCliProcess, ProviderError> {
+        let prompt = self.build_prompt(system, messages);
 
-        // Add system prompt
-        let filtered_system = self.filter_extensions_from_system_prompt(system);
-        full_prompt.push_str(&filtered_system);
-        full_prompt.push_str("\n\n");
+        tracing::debug!(command = ?self.command, "Executing Gemini CLI command");
 
-        // Add conversation history
-        for message in messages {
-            let role_prefix = match message.role {
-                Role::User => "Human: ",
-                Role::Assistant => "Assistant: ",
-            };
-            full_prompt.push_str(role_prefix);
+        let mut cmd = self.build_command(model_name);
 
-            for content in &message.content {
-                if let MessageContent::Text(text_content) = content {
-                    full_prompt.push_str(&text_content.text);
-                    full_prompt.push('\n');
-                }
-            }
-            full_prompt.push('\n');
-        }
-
-        full_prompt.push_str("Assistant: ");
-
-        if std::env::var("GOOSE_GEMINI_CLI_DEBUG").is_ok() {
-            println!("=== GEMINI CLI PROVIDER DEBUG ===");
-            println!("Command: {}", self.command);
-            println!("Full prompt: {}", full_prompt);
-            println!("================================");
-        }
-
-        let mut cmd = Command::new(&self.command);
-
-        // Only pass model parameter if it's in the known models list
-        if GEMINI_CLI_KNOWN_MODELS.contains(&self.model.model_name.as_str()) {
-            cmd.arg("-m").arg(&self.model.model_name);
-        }
-
-        cmd.arg("-p").arg(&full_prompt).arg("--yolo");
-
-        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-
-        let mut child = cmd.spawn().map_err(|e| {
+        let mut child = cmd.kill_on_drop(true).spawn().map_err(|e| {
             ProviderError::RequestFailed(format!(
-                "Failed to spawn Gemini CLI command '{}': {}. \
-                Make sure the Gemini CLI is installed and in your PATH.",
-                self.command, e
+                "Failed to spawn Gemini CLI command '{}': {e}. \
+                Make sure the Gemini CLI is installed and available in the configured search paths.",
+                self.command.display()
             ))
         })?;
+
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| ProviderError::RequestFailed("Failed to capture stdin".to_string()))?;
+        let prompt_write = tokio::spawn(async move {
+            stdin.write_all(prompt.as_bytes()).await?;
+            stdin.shutdown().await
+        });
 
         let stdout = child
             .stdout
             .take()
             .ok_or_else(|| ProviderError::RequestFailed("Failed to capture stdout".to_string()))?;
 
-        let mut reader = BufReader::new(stdout);
-        let mut lines = Vec::new();
-        let mut line = String::new();
-
-        loop {
-            line.clear();
-            match reader.read_line(&mut line).await {
-                Ok(0) => break, // EOF
-                Ok(_) => {
-                    let trimmed = line.trim();
-                    if !trimmed.is_empty() && !trimmed.starts_with("Loaded cached credentials") {
-                        lines.push(trimmed.to_string());
-                    }
-                }
-                Err(e) => {
-                    return Err(ProviderError::RequestFailed(format!(
-                        "Failed to read output: {}",
-                        e
-                    )));
-                }
-            }
-        }
-
-        let exit_status = child.wait().await.map_err(|e| {
-            ProviderError::RequestFailed(format!("Failed to wait for command: {}", e))
-        })?;
-
-        if !exit_status.success() {
-            return Err(ProviderError::RequestFailed(format!(
-                "Command failed with exit code: {:?}",
-                exit_status.code()
-            )));
-        }
-
-        tracing::debug!(
-            "Gemini CLI executed successfully, got {} lines",
-            lines.len()
-        );
-
-        Ok(lines)
+        Ok(GeminiCliProcess {
+            child,
+            reader: BufReader::new(stdout),
+            prompt_write,
+        })
     }
+}
 
-    /// Parse simple text response
-    fn parse_response(&self, lines: &[String]) -> Result<(Message, Usage), ProviderError> {
-        // Join all lines into a single response
-        let response_text = lines.join("\n");
-
-        if response_text.trim().is_empty() {
-            return Err(ProviderError::RequestFailed(
-                "Empty response from gemini command".to_string(),
-            ));
-        }
-
-        let message = Message::new(
-            Role::Assistant,
-            chrono::Utc::now().timestamp(),
-            vec![MessageContent::text(response_text)],
-        );
-
-        let usage = Usage::default(); // No usage info available for gemini CLI
-
-        Ok((message, usage))
+impl oi_kit_providers::base::ProviderDescriptor for GeminiCliProvider {
+    fn metadata() -> ProviderMetadata {
+        ProviderMetadata::new(
+            GEMINI_CLI_PROVIDER_NAME,
+            "Gemini CLI",
+            "[Deprecated: use the Google or Vertex AI provider instead] Execute Gemini models via gemini CLI tool. Requires gemini CLI installed.",
+            GEMINI_CLI_DOC_URL,
+            vec![ConfigKey::new(
+                "GEMINI_CLI_COMMAND",
+                true,
+                false,
+                Some("gemini"),
+                true,
+            )],
+        )
+        .with_catalog_provider_id("google")
+        .deprecated(Some("gemini_oauth"))
     }
+}
 
-    /// Generate a simple session description without calling subprocess
-    fn generate_simple_session_description(
-        &self,
-        messages: &[Message],
-    ) -> Result<(Message, ProviderUsage), ProviderError> {
-        // Extract the first user message text
-        let description = messages
-            .iter()
-            .find(|m| m.role == Role::User)
-            .and_then(|m| {
-                m.content.iter().find_map(|c| match c {
-                    MessageContent::Text(text_content) => Some(&text_content.text),
-                    _ => None,
-                })
-            })
-            .map(|text| {
-                // Take first few words, limit to 4 words
-                text.split_whitespace()
-                    .take(4)
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
-            .unwrap_or_else(|| "Simple task".to_string());
+impl ProviderDef for GeminiCliProvider {
+    type Provider = Self;
+    const SESSION_BOUND: bool = true;
+    const RUNS_OWN_TOOL_LOOP: bool = true;
 
-        if std::env::var("GOOSE_GEMINI_CLI_DEBUG").is_ok() {
-            println!("=== GEMINI CLI PROVIDER DEBUG ===");
-            println!("Generated simple session description: {}", description);
-            println!("Skipped subprocess call for session description");
-            println!("================================");
-        }
-
-        let message = Message::new(
-            Role::Assistant,
-            chrono::Utc::now().timestamp(),
-            vec![MessageContent::text(description.clone())],
-        );
-
-        let usage = Usage::default();
-
-        Ok((
-            message,
-            ProviderUsage::new(self.model.model_name.clone(), usage),
-        ))
+    fn from_env(
+        _extensions: Vec<crate::config::ExtensionConfig>,
+        tls_config: Option<crate::providers::api_client::TlsConfig>,
+    ) -> BoxFuture<'static, Result<Self::Provider>> {
+        Box::pin(Self::from_env(tls_config))
     }
 }
 
 #[async_trait]
 impl Provider for GeminiCliProvider {
-    fn metadata() -> ProviderMetadata {
-        ProviderMetadata::new(
-            "gemini-cli",
-            "Gemini CLI",
-            "Execute Gemini models via gemini CLI tool",
-            GEMINI_CLI_DEFAULT_MODEL,
-            GEMINI_CLI_KNOWN_MODELS.to_vec(),
-            GEMINI_CLI_DOC_URL,
-            vec![], // No configuration needed
-        )
+    fn catalog_provider_id(&self) -> &str {
+        "google"
     }
 
-    fn get_model_config(&self) -> ModelConfig {
-        // Return the model config with appropriate context limit for Gemini models
-        self.model.clone()
+    fn get_name(&self) -> &str {
+        &self.name
     }
 
-    #[tracing::instrument(
-        skip(self, model_config, system, messages, tools),
-        fields(model_config, input, output, input_tokens, output_tokens, total_tokens)
-    )]
-    async fn complete_with_model(
+    fn manages_own_context(&self) -> bool {
+        true
+    }
+
+    async fn stream(
         &self,
         model_config: &ModelConfig,
         system: &str,
         messages: &[Message],
-        tools: &[Tool],
-    ) -> Result<(Message, ProviderUsage), ProviderError> {
-        // Check if this is a session description request (short system prompt asking for 4 words or less)
-        if system.contains("four words or less") || system.contains("4 words or less") {
-            return self.generate_simple_session_description(messages);
-        }
+        _tools: &[Tool],
+    ) -> Result<MessageStream, ProviderError> {
+        let GeminiCliProcess {
+            mut child,
+            mut reader,
+            prompt_write,
+        } = self.spawn_command(system, messages, &model_config.model_name)?;
+        let session_id_lock = Arc::clone(&self.cli_session_id);
+        let model_name = model_config.model_name.clone();
+        let message_id = uuid::Uuid::new_v4().to_string();
 
-        let lines = self.execute_command(system, messages, tools).await?;
-
-        let (message, usage) = self.parse_response(&lines)?;
-
-        // Create a dummy payload for debug tracing
-        let payload = json!({
-            "command": self.command,
-            "model": self.model.model_name,
-            "system": system,
-            "messages": messages.len()
+        let stderr = child.stderr.take();
+        let stderr_drain = tokio::spawn(async move {
+            let mut buf = String::new();
+            if let Some(mut stderr) = stderr {
+                let _ = AsyncReadExt::read_to_string(&mut stderr, &mut buf).await;
+            }
+            buf
         });
 
-        let response = json!({
-            "lines": lines.len(),
-            "usage": usage
-        });
+        Ok(Box::pin(try_stream! {
+            let mut line = String::new();
+            let mut accumulated_usage = Usage::default();
+            let stream_timestamp = chrono::Utc::now().timestamp();
 
-        emit_debug_trace(model_config, &payload, &response, &usage);
+            loop {
+                line.clear();
+                match reader.read_line(&mut line).await {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
 
-        Ok((
-            message,
-            ProviderUsage::new(self.model.model_name.clone(), usage),
-        ))
+                        if let Ok(parsed) = serde_json::from_str::<Value>(trimmed) {
+                            match parsed.get("type").and_then(|t| t.as_str()) {
+                                Some("init") => {
+                                    if let Some(sid) =
+                                        parsed.get("session_id").and_then(|s| s.as_str())
+                                    {
+                                        let _ = session_id_lock.set(sid.to_string());
+                                    }
+                                }
+                                Some("message") => {
+                                    let is_assistant = parsed.get("role").and_then(|r| r.as_str())
+                                        == Some("assistant");
+                                    let content = parsed
+                                        .get("content")
+                                        .and_then(|c| c.as_str())
+                                        .unwrap_or("");
+                                    if is_assistant && !content.is_empty() {
+                                        let mut partial = Message::new(
+                                            Role::Assistant,
+                                            stream_timestamp,
+                                            vec![MessageContent::text(content)],
+                                        );
+                                        partial.id = Some(message_id.clone());
+                                        yield (Some(partial), None);
+                                    }
+                                }
+                                Some("result") => {
+                                    if let Some(stats) = parsed.get("stats") {
+                                        accumulated_usage = extract_usage_tokens(stats);
+                                    }
+                                    break;
+                                }
+                                Some("error") => {
+                                    let _ = child.wait().await;
+                                    Err(error_from_event("Gemini CLI", &parsed))?;
+                                }
+                                _ => {}
+                            }
+                        } else {
+                            tracing::warn!(line = trimmed, "Non-JSON line in stream-json output");
+                        }
+                    }
+                    Err(e) => {
+                        let _ = child.wait().await;
+                        Err(ProviderError::RequestFailed(format!(
+                            "Failed to read streaming output: {e}"
+                        )))?;
+                    }
+                }
+            }
+
+            let prompt_write_result = prompt_write.await;
+            let stderr_text = stderr_drain.await.unwrap_or_default();
+            let exit_status = child.wait().await.map_err(|e| {
+                ProviderError::RequestFailed(format!("Failed to wait for command: {e}"))
+            })?;
+
+            if !exit_status.success() {
+                let stderr_snippet = stderr_text.trim();
+                let detail = if stderr_snippet.is_empty() {
+                    format!("exit code {:?}", exit_status.code())
+                } else {
+                    format!("exit code {:?}: {stderr_snippet}", exit_status.code())
+                };
+                Err(ProviderError::RequestFailed(format!(
+                    "Gemini CLI command failed ({detail})"
+                )))?;
+            }
+
+            prompt_write_result
+                .map_err(|e| ProviderError::RequestFailed(format!(
+                    "Failed to write prompt to stdin: {e}"
+                )))?
+                .map_err(|e| ProviderError::RequestFailed(format!(
+                    "Failed to write prompt to stdin: {e}"
+                )))?;
+
+            let provider_usage = ProviderUsage::new(model_name, accumulated_usage);
+            yield (None, Some(provider_usage));
+        }))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use futures::StreamExt;
+    #[cfg(unix)]
+    use std::fs;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+    #[cfg(unix)]
+    use std::path::Path;
 
-    #[test]
-    fn test_gemini_cli_model_config() {
-        let provider = GeminiCliProvider::default();
-        let config = provider.get_model_config();
+    #[cfg(unix)]
+    const SENTINEL: &str = "loupe-sensitive-gemini-prompt";
 
-        assert_eq!(config.model_name, "gemini-2.5-pro");
-        // Context limit should be set by the ModelConfig
-        assert!(config.context_limit() > 0);
+    fn make_provider() -> GeminiCliProvider {
+        GeminiCliProvider {
+            command: PathBuf::from("gemini"),
+            name: "gemini-cli".to_string(),
+            cli_session_id: Arc::new(OnceLock::new()),
+        }
     }
 
     #[test]
-    fn test_gemini_cli_invalid_model_no_fallback() {
-        // Test that an invalid model is kept as-is (no fallback)
-        let invalid_model = ModelConfig::new_or_fail("invalid-model");
-        let provider = GeminiCliProvider::from_env(invalid_model).unwrap();
-        let config = provider.get_model_config();
+    fn test_build_prompt_first_and_resume() {
+        let provider = make_provider();
+        let messages = vec![Message::new(
+            Role::User,
+            0,
+            vec![MessageContent::text("Hello")],
+        )];
 
-        assert_eq!(config.model_name, "invalid-model");
+        let prompt = provider.build_prompt("You are helpful.", &messages);
+        assert!(prompt.contains("You are helpful."));
+        assert!(prompt.contains("Hello"));
+
+        let _ = provider.cli_session_id.set("session-123".to_string());
+        let messages = vec![
+            Message::new(Role::User, 0, vec![MessageContent::text("Hello")]),
+            Message::new(Role::Assistant, 0, vec![MessageContent::text("Hi!")]),
+            Message::new(
+                Role::User,
+                0,
+                vec![MessageContent::text("Follow up question")],
+            ),
+        ];
+        let prompt = provider.build_prompt("You are helpful.", &messages);
+        assert_eq!(prompt, "Follow up question");
     }
 
-    #[test]
-    fn test_gemini_cli_valid_model() {
-        // Test that a valid model is preserved
-        let valid_model = ModelConfig::new_or_fail(GEMINI_CLI_DEFAULT_MODEL);
-        let provider = GeminiCliProvider::from_env(valid_model).unwrap();
-        let config = provider.get_model_config();
+    #[cfg(unix)]
+    fn recording_cli(directory: &Path) -> PathBuf {
+        let command = directory.join("gemini-recording-shim");
+        fs::write(
+            &command,
+            r#"#!/bin/sh
+record_dir=${0%/*}
+printf '%s\n' "$@" > "$record_dir/args"
+cat > "$record_dir/stdin"
+printf '%s\n' '{"type":"init","session_id":"recorded-session"}'
+printf '%s\n' '{"type":"result","stats":{}}'
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&command, fs::Permissions::from_mode(0o755)).unwrap();
+        command
+    }
 
-        assert_eq!(config.model_name, GEMINI_CLI_DEFAULT_MODEL);
+    #[cfg(unix)]
+    async fn assert_prompt_uses_stdin(resumed: bool) {
+        let directory = tempfile::tempdir().unwrap();
+        let mut provider = make_provider();
+        provider.command = recording_cli(directory.path());
+        if resumed {
+            provider
+                .cli_session_id
+                .set("existing-session".to_string())
+                .unwrap();
+        }
+
+        let messages = if resumed {
+            vec![
+                Message::user().with_text("first turn"),
+                Message::assistant().with_text("first response"),
+                Message::user().with_text(SENTINEL),
+            ]
+        } else {
+            vec![Message::user().with_text(SENTINEL)]
+        };
+        let mut stream = provider
+            .stream(
+                &ModelConfig::new("gemini-2.5-pro"),
+                "system instructions",
+                &messages,
+                &[],
+            )
+            .await
+            .unwrap();
+        while let Some(item) = stream.next().await {
+            item.unwrap();
+        }
+
+        let args = fs::read_to_string(directory.path().join("args")).unwrap();
+        let stdin = fs::read_to_string(directory.path().join("stdin")).unwrap();
+        assert!(!args.contains(SENTINEL));
+        assert!(stdin.contains(SENTINEL));
+        assert!(!args.lines().any(|arg| arg == "-p"));
+        assert!(args.contains("-m\ngemini-2.5-pro"));
+        assert!(args.contains("--output-format\nstream-json"));
+        assert!(args.contains("--yolo"));
+        if resumed {
+            assert!(args.contains("-r\nexisting-session"));
+        } else {
+            assert!(!args.lines().any(|arg| arg == "-r"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn initial_prompt_is_sent_on_stdin() {
+        assert_prompt_uses_stdin(false).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn resumed_prompt_is_sent_on_stdin() {
+        assert_prompt_uses_stdin(true).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn former_session_title_phrase_reaches_cli() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut provider = make_provider();
+        provider.command = recording_cli(directory.path());
+
+        let mut stream = provider
+            .stream(
+                &ModelConfig::new("gemini-2.5-pro"),
+                "answer in four words or less",
+                &[Message::user().with_text("ordinary request")],
+                &[],
+            )
+            .await
+            .unwrap();
+        while let Some(item) = stream.next().await {
+            item.unwrap();
+        }
+
+        assert!(fs::read_to_string(directory.path().join("stdin"))
+            .unwrap()
+            .contains("answer in four words or less"));
     }
 }
